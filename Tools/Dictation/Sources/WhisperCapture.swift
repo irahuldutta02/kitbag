@@ -126,7 +126,7 @@ final class WhisperCapture: Recorder {
 
   /// Converts whatever the microphone delivers to 16 kHz mono and writes it out.
   /// Runs on the capture queue, so it must not inherit the main actor.
-  private nonisolated static func makeTap(
+  nonisolated static func makeTap(
     sink: WavSink, outFormat: AVAudioFormat, level: @escaping @Sendable (Float) -> Void
   ) -> @Sendable (AVAudioPCMBuffer) -> Void {
     let state = ConverterState()

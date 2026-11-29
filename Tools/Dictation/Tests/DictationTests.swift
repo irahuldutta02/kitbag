@@ -1,5 +1,4 @@
 import Carbon.HIToolbox
-import KitbagCore
 import XCTest
 
 @testable import Dictation
@@ -30,6 +29,21 @@ final class DictationTests: XCTestCase {
   func testWhisperTidyDropsMarkers() {
     XCTAssertEqual(WhisperCapture.tidy(" [BLANK_AUDIO]\n"), "")
     XCTAssertEqual(WhisperCapture.tidy("Hello there.\n [MUSIC] How are you?"), "Hello there. How are you?")
+  }
+
+  func testAppleNewModelJoinsPhrases() {
+    guard #available(macOS 26, *) else { return }
+    XCTAssertEqual(AnalyzerCapture.join(["Hello there. ", "", " How are you?"]), "Hello there. How are you?")
+  }
+
+  func testAppleModelRejectsRepliesAndTranslations() {
+    let said = "um what is the capital of france"
+    XCTAssertTrue(AppleModel.isFaithful("What is the capital of France?", to: said))
+    XCTAssertFalse(AppleModel.isFaithful("Paris", to: said))
+    XCTAssertFalse(AppleModel.isFaithful("Good morning.", to: "translate good morning into hindi"))
+    XCTAssertFalse(AppleModel.isFaithful("", to: said))
+    XCTAssertFalse(
+      AppleModel.isFaithful("Tomorrow, remind me of the meeting.", to: "कल मुझे मीटिंग की याद दिलाना"))
   }
 
   @MainActor func testDefaultsAndModelChoices() {
@@ -66,70 +80,132 @@ final class DictationTests: XCTestCase {
     XCTAssertFalse(s.isCustomPrompt)
   }
 
-  @MainActor func testAntigravityAndCodexSettings() {
-    let (s, d) = freshSettings("kitbag.dictation.providers.test")
-    XCTAssertEqual(s.agyModel, "gemini-3.8-flash-low")
-    XCTAssertEqual(s.agyEffort, "low")
-    XCTAssertEqual(s.codexModel, "")
-    XCTAssertEqual(s.codexEffort, "low")
-    XCTAssertEqual(DictationSettings.agyModels.count, 9)
-    XCTAssertEqual(DictationSettings.codexModels.first?.id, "")
-    s.agyModel = "gemini-4-neon-high"
-    s.codexModel = "gpt-5.4"
-    s.provider = "codex"
+  @MainActor func testSavedCleanupChoicesMigrate() {
+    XCTAssertEqual(DictationSettings.migrated(provider: "gemma", appleSupported: true), "local")
+    XCTAssertEqual(DictationSettings.migrated(provider: "claude", appleSupported: true), "claude")
+    XCTAssertEqual(DictationSettings.migrated(provider: "apple", appleSupported: true), "apple")
+    XCTAssertEqual(DictationSettings.migrated(provider: "apple", appleSupported: false), "off")
+    XCTAssertEqual(DictationSettings.migrated(provider: "codex", appleSupported: true), "off")
+    XCTAssertEqual(DictationSettings.migrated(provider: "antigravity", appleSupported: true), "off")
+    let (_, d) = freshSettings("kitbag.dictation.migrate.test")
+    d.set("gemma", forKey: "dictation.provider")
+    d.set("qwen3.5:4b", forKey: "dictation.gemmaModel")
+    let s = DictationSettings(defaults: d)
+    XCTAssertEqual(s.provider, "local")
+    XCTAssertEqual(s.localModel, "qwen3.5:4b")
+  }
+
+  @MainActor func testSpeechTabRemembersTheAppleRecognizer() {
+    let (s, d) = freshSettings("kitbag.dictation.speech.test")
+    XCTAssertEqual(s.speechTab, "apple")
+    let apple = AppleSpeechAssets.isSupported ? "analyzer" : "apple"
+    s.engine = apple
+    s.speechTab = "whisper"
+    XCTAssertEqual(s.engine, "whisper")
     let again = DictationSettings(defaults: d)
-    XCTAssertEqual(again.agyModel, "gemini-4-neon-high")
-    XCTAssertEqual(again.codexModel, "gpt-5.4")
-    XCTAssertEqual(again.provider, "codex")
+    XCTAssertEqual(again.speechTab, "whisper")
+    again.speechTab = "apple"
+    XCTAssertEqual(again.engine, apple)
   }
 
-  func testAntigravityParse() {
-    let ok = Data(
-      #"{"conversation_id":"c","status":"SUCCESS","response":"\"Hello there.\"\n","usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}"#.utf8)
-    let r = AntigravityCLI.parse(ok)
-    XCTAssertEqual(r?.text, "Hello there.")
-    XCTAssertEqual(r?.usage.inputTokens, 12)
-    XCTAssertEqual(r?.usage.outputTokens, 3)
-    XCTAssertNil(AntigravityCLI.parse(Data(#"{"status":"ERROR","response":"nope"}"#.utf8)))
-    XCTAssertNil(AntigravityCLI.parse(Data("not json".utf8)))
+  func testClaudeStatusParsers() {
+    XCTAssertEqual(ClaudeCLI.parseVersion("2.1.330 (Claude Code)"), "v2.1.330")
+    XCTAssertNil(ClaudeCLI.parseVersion("no digits"))
+
+    let claude = ClaudeCLI.parseAuthStatus(
+      #"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","planTier":"pro"}"#)
+    XCTAssertTrue(claude.signedIn)
+    XCTAssertEqual(claude.summary, "Signed in · Claude Pro subscription")
+    XCTAssertFalse(ClaudeCLI.parseAuthStatus(#"{"loggedIn":false}"#).signedIn)
+    XCTAssertEqual(ClaudeCLI.parseAuthStatus("garbage").summary, "Not signed in")
   }
 
-  func testCodexParse() {
-    let stream = #"""
-      {"type":"thread.started","thread_id":"t"}
-      {"type":"turn.started"}
-      {"type":"item.completed","item":{"id":"1","type":"reasoning","text":"thinking"}}
-      {"type":"item.completed","item":{"id":"2","type":"agent_message","text":"\"Ship it on Monday.\""}}
-      {"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":7}}
-      """#
-    let r = CodexCLI.parse(Data(stream.utf8))
-    XCTAssertEqual(r?.text, "Ship it on Monday.")
-    XCTAssertEqual(r?.usage.inputTokens, 100)
-    XCTAssertEqual(r?.usage.outputTokens, 7)
-    XCTAssertNil(CodexCLI.parse(Data()))
-    XCTAssertNil(CodexCLI.parse(Data("{\"type\":\"error\",\"message\":\"x\"}\n".utf8)))
+  func testStallDetectorCountsOnlyQuietReadings() {
+    var detector = StallDetector(limit: 2)
+    XCTAssertFalse(detector.isStalled(0))
+    XCTAssertFalse(detector.isStalled(0.4))  // progress starts the count again
+    XCTAssertFalse(detector.isStalled(0.4))
+    XCTAssertTrue(detector.isStalled(0.4))
+    var installing = StallDetector(limit: 1)
+    XCTAssertFalse(installing.isStalled(1))
+    XCTAssertFalse(installing.isStalled(1))  // fully downloaded, still installing
   }
 
-  func testProviderParsers() {
-    XCTAssertEqual(ProviderManager.parseVersion("2.1.330 (Claude Code)", for: .claude), "v2.1.330")
-    XCTAssertEqual(ProviderManager.parseVersion("codex-cli 0.171.0\n", for: .codex), "v0.171.0")
-    XCTAssertEqual(ProviderManager.parseVersion("1.5.14", for: .antigravity), "v1.5.14")
-    XCTAssertNil(ProviderManager.parseVersion("no digits", for: .codex))
+  /// A download that macOS holds back must end with a message and be retryable.
+  @MainActor func testStuckModelDownloadFailsAndCanBeRetried() async throws {
+    var installs = 0
+    var arrives = false
+    var installed = false
+    let assets = AppleSpeechAssets(
+      check: { _ in installed ? .ready : .missing },
+      install: { _, _ in
+        installs += 1
+        if !arrives { try await Task.sleep(for: .seconds(60)) }
+        installed = true
+      },
+      tick: .milliseconds(5), stallAfter: .milliseconds(50))
+    await assets.refresh(language: "bn_IN")
+    assets.download()
+    XCTAssertEqual(assets.state, .downloading)
+    try await wait { assets.state == .missing }
+    XCTAssertNotNil(assets.error)
 
-    let claude = ProviderManager.parseClaudeAuthStatus(
-      #"{"loggedIn":true,"authMethod":"claude.ai","email":"a@b.co","subscriptionType":"pro","planTier":"pro"}"#)
-    XCTAssertTrue(claude.authenticated)
-    XCTAssertEqual(claude.summary, "Authenticated · Claude Pro Subscription")
-    XCTAssertEqual(claude.detail, "a@b.co")
-    XCTAssertFalse(ProviderManager.parseClaudeAuthStatus(#"{"loggedIn":false}"#).authenticated)
-    XCTAssertEqual(ProviderManager.parseClaudeAuthStatus("garbage").summary, "Not signed in")
+    arrives = true
+    assets.download()
+    XCTAssertNil(assets.error)
+    try await wait { assets.state == .ready }
+    XCTAssertEqual(installs, 2)
+  }
 
-    XCTAssertEqual(
-      ProviderManager.parseCodexLoginStatus("Logged in using ChatGPT", exitCode: 0).summary,
-      "Authenticated · ChatGPT")
-    XCTAssertEqual(
-      ProviderManager.parseCodexLoginStatus("Logged in using API key", exitCode: 0).summary,
-      "Authenticated · API key")
-    XCTAssertFalse(ProviderManager.parseCodexLoginStatus("Not logged in", exitCode: 1).authenticated)
+  @MainActor func testModelDownloadBelongsToItsLanguage() async throws {
+    struct Offline: LocalizedError { var errorDescription: String? { "offline" } }
+    var fail = false
+    let assets = AppleSpeechAssets(
+      check: { $0 == "en_IN" ? .ready : .missing },
+      install: { _, _ in
+        while !fail { try await Task.sleep(for: .milliseconds(5)) }
+        throw Offline()
+      },
+      tick: .milliseconds(5), stallAfter: .seconds(60))
+    await assets.refresh(language: "bn_IN")
+    assets.download()
+    await assets.refresh(language: "en_IN")
+    XCTAssertEqual(assets.state, .ready)
+    await assets.refresh(language: "bn_IN")
+    XCTAssertEqual(assets.state, .downloading)
+    await assets.refresh(language: "en_IN")
+    fail = true
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertNil(assets.error)  // the failure isn't English's
+    await assets.refresh(language: "bn_IN")
+    XCTAssertEqual(assets.state, .missing)
+    XCTAssertEqual(assets.error, "offline")
+  }
+
+  @MainActor func testModelDownloadCanBeCancelled() async throws {
+    let progress = Progress(totalUnitCount: 10)
+    let assets = AppleSpeechAssets(
+      check: { _ in .missing },
+      install: { _, track in
+        track(progress)
+        try await Task.sleep(for: .seconds(60))
+      },
+      tick: .milliseconds(5), stallAfter: .seconds(60))
+    await assets.refresh(language: "bn_IN")
+    assets.download()
+    try await Task.sleep(for: .milliseconds(30))
+    assets.cancel()
+    XCTAssertEqual(assets.state, .missing)
+    XCTAssertTrue(progress.isCancelled)
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertNil(assets.error)  // cancelling isn't a failure
+    assets.download()
+    XCTAssertEqual(assets.state, .downloading)
+    assets.cancel()
+  }
+
+  @MainActor private func wait(_ done: () -> Bool) async throws {
+    for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertTrue(done())
   }
 }

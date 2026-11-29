@@ -1,7 +1,7 @@
 import Foundation
 import KitbagCore
 
-/// Talks to the Claude Code command line tool: finds it, installs it, and asks it to tidy a transcript.
+/// Talks to the Claude Code command line tool: finds it, reads its status, and asks it to tidy a transcript.
 enum ClaudeCLI {
   static let installCommand = "curl -fsSL https://claude.ai/install.sh | bash"
 
@@ -58,12 +58,24 @@ enum ClaudeCLI {
 
     """
 
+  /// Folders searched for the binary (apps opened from Finder start with a bare PATH).
   private static var searchDirs: [String] {
     let home = NSHomeDirectory()
-    return [
+    var dirs = [
       home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.claude/local",
       home + "/.npm-global/bin", home + "/.bun/bin",
     ]
+    let nvm = home + "/.nvm/versions/node"
+    if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvm) {
+      dirs += versions.sorted(by: >).map { nvm + "/" + $0 + "/bin" }
+    }
+    return dirs
+  }
+
+  /// The environment `claude` runs in.
+  static var environment: [String: String] {
+    let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+    return ["PATH": (searchDirs + [path]).joined(separator: ":")]
   }
 
   /// Path to the `claude` executable, or nil when it isn't installed.
@@ -71,15 +83,31 @@ enum ClaudeCLI {
     searchDirs.map { $0 + "/claude" }.first(where: FileManager.default.isExecutableFile)
   }
 
-  /// Installs Claude Code with Anthropic's installer. Returns an error message, or nil on success.
-  static func install(onOutput: (@MainActor @Sendable (String) -> Void)? = nil) async -> String? {
-    guard
-      let r = await Shell.run(
-        "/bin/bash", ["-c", installCommand], env: ["NONINTERACTIVE": "1"], onOutput: onOutput)
-    else { return String(localized: "Couldn't run the installer.") }
-    if r.ok, locate() != nil { return nil }
-    let last = r.output.split(separator: "\n").last.map(String.init)
-    return last ?? String(localized: "The installer didn't finish.")
+  /// What `claude auth status` says.
+  struct Auth: Equatable {
+    var signedIn: Bool
+    var summary: String
+  }
+
+  /// "2.1.330 (Claude Code)" -> "v2.1.330".
+  static func parseVersion(_ text: String) -> String? {
+    guard let r = text.range(of: #"\d+\.\d+(\.\d+)*"#, options: .regularExpression) else { return nil }
+    return "v" + text[r]
+  }
+
+  static func parseAuthStatus(_ text: String) -> Auth {
+    guard let data = text.data(using: .utf8),
+      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      obj["loggedIn"] as? Bool == true
+    else { return Auth(signedIn: false, summary: String(localized: "Not signed in")) }
+    let plan = (obj["subscriptionType"] as? String) ?? (obj["planTier"] as? String)
+    if let plan, !plan.isEmpty {
+      return Auth(signedIn: true, summary: String(localized: "Signed in · Claude \(plan.capitalized) subscription"))
+    }
+    if (obj["authMethod"] as? String)?.lowercased().contains("api") == true {
+      return Auth(signedIn: true, summary: String(localized: "Signed in · API key"))
+    }
+    return Auth(signedIn: true, summary: String(localized: "Signed in"))
   }
 
   struct Usage {
@@ -108,9 +136,7 @@ enum ClaudeCLI {
           "--system-prompt", prompt,
         ]
         p.currentDirectoryURL = FileManager.default.temporaryDirectory  // no project files or CLAUDE.md
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = (searchDirs + [env["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
-        p.environment = env
+        p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         let input = Pipe(), output = Pipe(), errors = Pipe()
         p.standardInput = input
         p.standardOutput = output

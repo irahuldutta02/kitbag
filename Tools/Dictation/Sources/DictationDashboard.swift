@@ -325,7 +325,7 @@ struct DashboardView: View {
   private var footer: some View {
     HStack {
       Text(
-        "Cost reflects Claude API pricing when Claude cleanup is used. Local Gemma and Claude subscriptions aren't billed per call."
+        "Cost reflects Claude API pricing when Claude cleanup is used. Local models, Apple AI and Claude subscriptions aren't billed per call."
       )
       .font(.caption)
       .foregroundStyle(.secondary)

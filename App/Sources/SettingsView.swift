@@ -21,7 +21,7 @@ struct SettingsView: View {
   }
 
   /// Kitbag's small apps: one sidebar group. Calculator and Mirror live on the Apps page itself.
-  private static let appsIDs = ["launcher", "dictation", "videoplayer"]
+  private static let appsIDs = ["launcher", "dictation", "videoplayer", "scriptrunner"]
   private static let includedInApps = ["calculator", "mirror"]
   private static let includedInDevTools = ["portmanager"]
   private static let productivityIDs = ["fileshelf", "clipboard", "authenticator"]
@@ -112,10 +112,6 @@ struct SettingsView: View {
           ForEach(systemTools) { d in
             toolRow(d)
           }
-          row(id: "providers", title: Text("AI Agent Providers"), tint: .indigo, enabledDot: nil) {
-            Image(systemName: "cpu")
-              .font(.system(size: 11.5, weight: .semibold))
-          }
         }
       }
       .scrollIndicators(.hidden)
@@ -195,15 +191,6 @@ struct SettingsView: View {
   private var detail: some View {
     VStack(spacing: 0) {
       Spacer().frame(height: 36)  // title bar area; each page has its own header card
-      if nav.page == "providers" {
-        ScrollView {
-          ProvidersSettingsView(manager: ProviderManager.shared)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        .overlay(alignment: .bottom) { ToastOverlay() }
-      } else {
       Form {
         if nav.page == "general" {
           AppearanceSection()
@@ -236,7 +223,6 @@ struct SettingsView: View {
       .scrollContentBackground(.hidden)
       .overlay(alignment: .bottom) { ToastOverlay() }
       .animation(.easeInOut(duration: 0.2), value: Toast.shared.message)
-      }
 
       if terminal.isOpen {
         Divider()
@@ -258,6 +244,7 @@ enum Look {
       "fileshelf": .blue, "systemmonitor": .green, "speedtest": .orange, "devtools": .purple,
       "audio": .pink, "blip": .indigo, "apps": .teal, "launcher": .blue, "dictation": .red, "clipboard": .cyan,
       "authenticator": .mint, "calculator": .brown, "portmanager": .teal, "mirror": .yellow, "videoplayer": Color(red: 0.96, green: 0.35, blue: 0.24),
+      "scriptrunner": .indigo,
     ][id] ?? .gray
   }
 
@@ -274,13 +261,15 @@ enum Look {
       "Two-factor codes in your menu bar with QR scanning, Keychain storage, and JSON backups.",
     "clipboard": "Searchable clipboard history. Press ⌥⌘V anywhere to pick an item and paste it.",
     "launcher":
-      "Dictation, Video Player, Calculator, Speed Test and Mirror. Click one to open it as a pinned popup window.",
+      "Dictation, Video Player, Calculator, Speed Test, Mirror and Script Runner. Click one to open it in its own window.",
     "apps":
-      "Quick on/off switches for Dictation, Video Player, Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
+      "Quick on/off switches for Dictation, Video Player, Script Runner, Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
     "mirror": "See yourself in a small pinned window. The camera is on only while it is open.",
     "portmanager": "See what is listening on your ports, group them, and stop a port or a whole group.",
     "calculator":
       "A quick calculator. Open it from the Apps tab as a popup window you can pin on top.",
+    "scriptrunner":
+      "Edit and run your own Python and JavaScript files in a real terminal.",
     "dictation":
       "Hold a key, speak, and have your words transcribed, cleaned up, and pasted where you type.",
     "videoplayer":
@@ -293,6 +282,7 @@ enum Look {
   static let optionsTitle: [String: LocalizedStringKey] = [
     "fileshelf": "Behavior", "systemmonitor": "Monitoring", "devtools": "Runtimes & Services",
     "apps": "Quick Toggle", "dictation": "Dictation", "clipboard": "History",
+    "scriptrunner": "Scripts",
   ]
 
   static func tile<V: View>(_ icon: V, _ color: Color, size: CGFloat) -> some View {

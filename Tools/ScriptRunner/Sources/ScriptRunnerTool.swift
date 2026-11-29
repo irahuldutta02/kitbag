@@ -1,0 +1,61 @@
+import KitbagCore
+import SwiftUI
+
+/// Runs your own Python and JavaScript files: a window with your scripts, an editor and a real
+/// terminal. Opens from the Apps tab or its Settings page.
+@MainActor
+public final class ScriptRunnerTool: KitbagTool {
+  public static let descriptor = ToolDescriptor(
+    id: "scriptrunner", name: "Script Runner", symbol: "terminal.fill",
+    showsMenuTab: false, listedInApps: true, appsCategory: "utilities", popsOut: true,
+    ownsWindow: true,
+    make: { ScriptRunnerTool() })
+
+  private var model: ScriptRunnerModel?
+  private var controller: ScriptWindowController?
+  public init() {}
+
+  public func start() throws {
+    let m = ScriptRunnerModel()
+    model = m
+    controller = ScriptWindowController(model: m)
+  }
+
+  public func stop() {
+    controller?.close()
+    model?.shutDown()
+    controller = nil
+    model = nil
+  }
+
+  public func openWindow() { controller?.show() }
+
+  public func makeMenuView() -> AnyView { AnyView(EmptyView()) }
+
+  public func makeSettingsView() -> AnyView? {
+    guard let model else { return nil }
+    return AnyView(ScriptRunnerSettingsView(model: model))
+  }
+}
+
+private struct ScriptRunnerSettingsView: View {
+  @ObservedObject var model: ScriptRunnerModel
+
+  var body: some View {
+    LabeledContent("Scripts folder") {
+      HStack {
+        Text((model.folder.path as NSString).abbreviatingWithTildeInPath)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Button("Change…") { model.chooseFolder() }.controlSize(.small)
+        Button("Show in Finder") { model.revealFolder() }.controlSize(.small)
+      }
+    }
+    LabeledContent("Window") {
+      Button("Open Script Runner") {
+        NotificationCenter.default.post(name: .kitbagOpenPopup, object: "scriptrunner")
+      }
+      .controlSize(.small)
+    }
+  }
+}

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import KitbagCore
 
-/// Installs and tracks the two local helpers: whisper.cpp (speech to text) and Ollama (runs Gemma).
+/// Installs and tracks the two local helpers: whisper.cpp (speech to text) and Ollama (runs local clean-up models).
 @MainActor
 final class LocalSetup: ObservableObject {
   struct Option: Identifiable, Hashable {
@@ -30,11 +30,17 @@ final class LocalSetup: ObservableObject {
     return [Option(id: "auto", name: "Auto-detect")] + all.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
   }()
 
-  static let gemmaModels = [
-    Option(id: "gemma3:4b", name: "Gemma 3 4B (about 3.3 GB)"),
-    Option(id: "gemma3:12b", name: "Gemma 3 12B (about 8 GB)"),
-    Option(id: "gemma3:1b", name: "Gemma 3 1B (about 0.8 GB)"),
-    Option(id: "gemma3n:e4b", name: "Gemma 3n E4B (about 7 GB)"),
+  /// Small models that can clean up text, from several makers. Any other Ollama tag can be typed in.
+  static let localModels = [
+    Option(id: "gemma3:4b", name: "Gemma 3 4B · Google (about 3.3 GB)"),
+    Option(id: "gemma3:12b", name: "Gemma 3 12B · Google (about 8 GB)"),
+    Option(id: "gemma3:1b", name: "Gemma 3 1B · Google (about 0.8 GB)"),
+    Option(id: "gemma3n:e4b", name: "Gemma 3n E4B · Google (about 7 GB)"),
+    Option(id: "qwen3.5:4b", name: "Qwen 3.5 4B · Alibaba (about 3.3 GB)"),
+    Option(id: "llama3.2:3b", name: "Llama 3.2 3B · Meta (about 2 GB)"),
+    Option(id: "phi4-mini:3.8b", name: "Phi-4 Mini · Microsoft (about 2.5 GB)"),
+    Option(id: "ministral-3:3b", name: "Ministral 3 3B · Mistral AI (about 3 GB)"),
+    Option(id: "granite4.1:3b", name: "Granite 4.1 3B · IBM (about 2.1 GB)"),
   ]
 
   @Published private(set) var whisperBinary: String?
@@ -42,7 +48,7 @@ final class LocalSetup: ObservableObject {
   @Published private(set) var whisperBusy: String?
   @Published private(set) var whisperProgress: Double?
   @Published private(set) var ollamaPath: String?
-  @Published private(set) var gemmaReady = false
+  @Published private(set) var localReady = false
   @Published private(set) var ollamaBusy: String?
   @Published var error: String?
 
@@ -74,7 +80,7 @@ final class LocalSetup: ObservableObject {
     ])
     whisperModelReady = FileManager.default.fileExists(
       atPath: Self.whisperModelURL(settings.whisperModel).path)
-    gemmaReady = Self.ollamaHasModel(settings.gemmaModel)
+    localReady = Self.ollamaHasModel(settings.localModel)
   }
 
   /// Ollama keeps a manifest file for every model it has downloaded.
@@ -202,11 +208,11 @@ final class LocalSetup: ObservableObject {
     }
   }
 
-  // MARK: Ollama and Gemma
+  // MARK: Ollama and local models
 
-  func deleteGemma() {
+  func deleteLocalModel() {
     guard ollamaBusy == nil, let ollama = ollamaPath else { return }
-    let tag = settings.gemmaModel
+    let tag = settings.localModel
     guard
       Shell.confirm(
         String(localized: "Delete \(tag)?"),
@@ -261,9 +267,9 @@ final class LocalSetup: ObservableObject {
     }
   }
 
-  func downloadGemma() {
+  func downloadLocalModel() {
     guard ollamaBusy == nil, let ollama = ollamaPath else { return }
-    let tag = settings.gemmaModel
+    let tag = settings.localModel
     error = nil
     ollamaBusy = String(localized: "Starting…")
     Task { [weak self] in
@@ -307,7 +313,7 @@ final class LocalSetup: ObservableObject {
   }
 }
 
-/// Cleans up a transcript with a model running in Ollama (for example Gemma).
+/// Cleans up a transcript with a model running in Ollama (for example Gemma or Llama).
 enum OllamaClient {
   static let base = URL(string: "http://127.0.0.1:11434")!
 
@@ -334,7 +340,8 @@ enum OllamaClient {
     req.timeoutInterval = 90
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let body: [String: Any] = [
-      "model": model, "stream": false, "keep_alive": "30m",
+      // Reasoning models would otherwise think at length before tidying a sentence.
+      "model": model, "stream": false, "keep_alive": "30m", "think": false,
       "options": ["temperature": 0.2, "num_ctx": 4096],
       "messages": [
         ["role": "system", "content": prompt],

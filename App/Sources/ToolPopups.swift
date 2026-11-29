@@ -20,6 +20,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     guard let d = manager.descriptors.first(where: { $0.id == id }), d.popsOut else { return }
     if manager.active[id] == nil { manager.setEnabled(id, true) }  // opening an app switches it on
     guard let tool = manager.active[id] else { return }
+    if d.ownsWindow { return tool.openWindow() }
 
     tool.menuVisibilityChanged(true)
     let pin = PinState()

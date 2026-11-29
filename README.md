@@ -31,6 +31,7 @@ Switch on only the tools you want.
 | ![](assets/icons/speedtest.svg) | **Speed Test** | Download, upload and latency in one tap |
 | ![](assets/icons/audio.svg) | **Audio** | Switch sound output and input devices instantly |
 | ![](assets/icons/devtools.svg) | **Dev Tools** | Color picker, screen ruler, Docker and database switches, Node and Python versions |
+| ![](assets/icons/devtools.svg) | **Script Runner** | Edit and run your Python and JavaScript files in a built-in terminal |
 | ![](assets/icons/apps.svg) | **Apps** | Start or quit Google Drive, Proton Drive, Wispr Flow and FineTune |
 
 ## In depth
@@ -68,8 +69,8 @@ Two-factor codes in the menu bar, no phone required.
 Speak in any app and get clean, ready-to-send text pasted where you are typing.
 
 - Start with a global shortcut or the Globe key.
-- Choose Apple's speech recognition or a local Whisper model that runs entirely on your Mac.
-- Tidy the result with Claude or a local Gemma model, or turn clean-up off.
+- Choose Apple speech recognition (classic, or the newer on-device model on macOS 26 and later) or a local Whisper model.
+- Tidy the result with Claude Code, a local model through Ollama (Gemma, Qwen, Llama, Phi, Ministral, Granite or any other) or Apple's on-device model (macOS 26 and later), or turn clean-up off.
 - Track your usage in a built-in dashboard.
 
 ### ![](assets/icons/devtools.svg) Dev Tools
@@ -78,6 +79,15 @@ Speak in any app and get clean, ready-to-send text pasted where you are typing.
 - One-click switches for **Docker**, **MongoDB**, **PostgreSQL** and **Valkey** (with its web UI).
 - Switch **Node.js** (nvm) and **Python** (pyenv) versions.
 
+### ![](assets/icons/devtools.svg) Script Runner
+
+Open it from the Apps tab to keep your own scripts one click away. Switch it on or off and choose the scripts folder on its Settings page.
+
+- Lists the Python and JavaScript files in your scripts folder (`~/Scripts` unless you choose another).
+- Edit them in place, with line numbers and syntax colours. Changes are saved as you type.
+- Run them in a real terminal: answer prompts, watch progress bars, press ⌃C or Stop, and drop files in to paste their paths.
+- Run the same script several times at once, each in its own terminal tab (⌘T), with its own arguments and answers.
+- Uses your login shell, so the Node.js and Python you use in Terminal are the ones that run. Install them yourself, for example from Dev Tools.
 
 ## ![](assets/icons/privacy.svg) Privacy
 

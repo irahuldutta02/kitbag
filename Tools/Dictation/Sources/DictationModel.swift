@@ -22,8 +22,12 @@ final class DictationModel: ObservableObject {
   private var testSink: ((String) -> Void)?
 
   lazy var local = LocalSetup(settings: settings)
+  let claude = ClaudeSetup()
   private let appleCapture = SpeechCapture()
   private let whisper = WhisperCapture()
+  let speechAssets = AppleSpeechAssets()
+  /// An `AnalyzerCapture` once one has been needed; stored untyped because it needs macOS 26.
+  private var analyzer: (any Recorder)?
   private lazy var recorder: any Recorder = appleCapture
   private let overlay = DictationOverlay()
   private let silencer = Silencer()
@@ -93,7 +97,7 @@ final class DictationModel: ObservableObject {
   }
 
   func refreshStatus() {
-    ProviderManager.shared.refreshAll()
+    claude.refresh()
     local.refresh()
     let granted = AXIsProcessTrusted()
     if granted && !accessibilityGranted { _ = registerHotKey() }  // the Globe key can be heard now
@@ -192,10 +196,18 @@ final class DictationModel: ObservableObject {
       }
       local.refresh()
       let useWhisper = settings.engine == "whisper"
+      let useAnalyzer = settings.engine == "analyzer"
       if useWhisper && (local.whisperBinary == nil || !local.whisperModelReady) {
         return flash(String(localized: "Set up Whisper in Dictation settings first"), error: true)
       }
-      guard await ensurePermissions(speech: !useWhisper) else { return }
+      if useAnalyzer {
+        await speechAssets.refresh(language: settings.language)
+        guard speechAssets.state == .ready else {
+          return flash(String(localized: "Download the speech model in Dictation settings first"), error: true)
+        }
+      }
+      // Only the classic recognizer needs the Speech Recognition permission.
+      guard await ensurePermissions(speech: !useWhisper && !useAnalyzer) else { return }
       if abortStart {
         abortStart = false
         return
@@ -208,6 +220,11 @@ final class DictationModel: ObservableObject {
           whisper.modelPath = LocalSetup.whisperModelURL(settings.whisperModel).path
           whisper.allowed = settings.allowedLanguages
           recorder = whisper
+        } else if useAnalyzer, #available(macOS 26, *) {
+          let capture = analyzer ?? AnalyzerCapture()
+          capture.onLevel = { [state = overlay.state] in state.push($0) }
+          analyzer = capture
+          recorder = capture
         } else {
           recorder = appleCapture
         }
@@ -248,7 +265,11 @@ final class DictationModel: ObservableObject {
       silencer.restore()  // recording is over: bring the sound back before the slow clean-up
       guard !raw.isEmpty else {
         phase = .idle
-        return flash(String(localized: "Didn't catch that"), error: true)
+        var problem = String(localized: "Didn't catch that")
+        if #available(macOS 26, *), let failure = (recorder as? AnalyzerCapture)?.failure {
+          problem = failure.localizedDescription
+        }
+        return flash(problem, error: true)
       }
       var text = raw
       var note: String?
@@ -257,7 +278,7 @@ final class DictationModel: ObservableObject {
       let prompt = settings.effectivePrompt
       switch settings.provider {
       case "claude":
-        if let cli = ProviderManager.shared.effectiveBinaryPath(for: .claude) {
+        if let cli = ClaudeCLI.locate() {
           do {
             let r = try await ClaudeCLI.refine(
               raw, model: settings.model, effort: settings.effort, prompt: prompt, cli: cli)
@@ -270,47 +291,26 @@ final class DictationModel: ObservableObject {
         } else {
           note = String(localized: "Claude Code isn't installed, pasted as spoken")
         }
-      case "antigravity":
-        if let cli = ProviderManager.shared.effectiveBinaryPath(for: .antigravity) {
-          do {
-            let r = try await AntigravityCLI.refine(
-              raw, model: settings.agyModel, effort: settings.agyEffort, prompt: prompt, cli: cli)
-            text = r.text
-            usage = r.usage
-            usedModel = settings.agyModel
-          } catch {
-            note = String(localized: "Antigravity couldn't clean it up, pasted as spoken")
-          }
-        } else {
-          note = String(localized: "Antigravity isn't installed, pasted as spoken")
-        }
-      case "codex":
-        if let cli = ProviderManager.shared.effectiveBinaryPath(for: .codex) {
-          do {
-            let r = try await CodexCLI.refine(
-              raw, model: settings.codexModel, effort: settings.codexEffort, prompt: prompt, cli: cli)
-            text = r.text
-            usage = r.usage
-            usedModel = settings.codexModel.isEmpty ? "codex" : settings.codexModel
-          } catch {
-            note = String(localized: "Codex couldn't clean it up, pasted as spoken")
-          }
-        } else {
-          note = String(localized: "Codex isn't installed, pasted as spoken")
-        }
-      case "gemma":
+      case "local":
         if await local.ensureServer() {
           do {
-            local.noteLoaded(settings.gemmaModel)
-            let r = try await OllamaClient.refine(raw, model: settings.gemmaModel, prompt: prompt)
+            local.noteLoaded(settings.localModel)
+            let r = try await OllamaClient.refine(raw, model: settings.localModel, prompt: prompt)
             text = r.text
             usage = r.usage
-            usedModel = settings.gemmaModel
+            usedModel = settings.localModel
           } catch {
-            note = String(localized: "Gemma couldn't clean it up, pasted as spoken")
+            note = String(localized: "The local model couldn't clean it up, pasted as spoken")
           }
         } else {
           note = String(localized: "Ollama isn't running, pasted as spoken")
+        }
+      case "apple":
+        do {
+          text = try await AppleModel.refine(raw)
+          usedModel = "apple-on-device"
+        } catch {
+          note = String(localized: "Apple AI couldn't clean it up, pasted as spoken")
         }
       default: break
       }

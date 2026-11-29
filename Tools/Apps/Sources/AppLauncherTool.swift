@@ -32,6 +32,7 @@ private struct AppLauncherView: View {
       id: "videoplayer", name: "Video Player", symbol: "play.rectangle.fill",
       tint: Color(red: 0.96, green: 0.35, blue: 0.24)),
     LauncherApp(id: "mirror", name: "Mirror", symbol: "person.crop.square", tint: .yellow),
+    LauncherApp(id: "scriptrunner", name: "Script Runner", symbol: "terminal.fill", tint: .indigo),
   ]
   private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
 

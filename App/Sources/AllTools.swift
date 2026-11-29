@@ -9,6 +9,7 @@ import Dictation
 import FileShelf
 import KitbagCore
 import Mirror
+import ScriptRunner
 import SpeedTest
 import SystemMonitor
 import VideoPlayer
@@ -24,6 +25,7 @@ enum AllTools {
     SpeedTestTool.descriptor,
     CalculatorTool.descriptor,
     MirrorTool.descriptor,
+    ScriptRunnerTool.descriptor,
     DevToolsTool.descriptor,
     PortManagerTool.descriptor,
     BlipTool.descriptor,

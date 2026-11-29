@@ -17,7 +17,7 @@ public enum Shell {
   }
 
   public static func run(
-    _ path: String, _ args: [String], env: [String: String] = [:],
+    _ path: String, _ args: [String], env: [String: String] = [:], timeout: TimeInterval? = nil,
     onOutput: (@MainActor @Sendable (String) -> Void)? = nil
   ) async -> Result? {
     let label = (path as NSString).lastPathComponent + " " + args.prefix(3).joined(separator: " ")
@@ -49,7 +49,10 @@ public enum Shell {
           pipe.fileHandleForReading.readabilityHandler = nil
           return cont.resume(returning: nil)
         }
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer) }
         p.waitUntilExit()
+        killer.cancel()
         pipe.fileHandleForReading.readabilityHandler = nil
         let rest = pipe.fileHandleForReading.readDataToEndOfFile()
         if !rest.isEmpty { emit(rest) }

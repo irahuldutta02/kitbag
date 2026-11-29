@@ -23,6 +23,8 @@ public protocol KitbagTool: AnyObject {
   /// The user just switched this tool on (a switch, or opening it from the Apps grid), as opposed to
   /// it starting with the app. Tools that run a service (Video Player's server) can start it here.
   func switchedOnByUser()
+  /// For tools whose descriptor sets `ownsWindow`: show (or bring forward) that window.
+  func openWindow()
 }
 
 /// A tool's on/off switch, offered to the Apps tab so it can sit next to the other apps.
@@ -105,6 +107,7 @@ extension KitbagTool {
   public func receiveFileSenders(_ senders: [FileSender]) {}
   public func receiveToolSwitches(_ switches: [ToolSwitch]) {}
   public func switchedOnByUser() {}
+  public func openWindow() {}
   public func menuVisibilityChanged(_ visible: Bool) {}
   public func makeSettingsView() -> AnyView? { nil }
 }
@@ -131,13 +134,16 @@ public struct ToolDescriptor: Identifiable {
   public let appsCategory: String?
   /// True if the tool can open its view as a popup window with a pin option (from the Apps tab).
   public let popsOut: Bool
+  /// True if opening the popup shows the tool's own window (`openWindow`) instead of the standard
+  /// small panel around its menu view.
+  public let ownsWindow: Bool
   public let make: @MainActor () -> any KitbagTool
 
   public init(
     id: String, name: LocalizedStringKey, symbol: String, defaultEnabled: Bool = false,
     customIcon: (@MainActor () -> AnyView)? = nil, requiresApp: String? = nil, brewCask: String? = nil,
     showsTab: Bool = true, showsMenuTab: Bool = true, listedInApps: Bool = false,
-    appsCategory: String? = nil, popsOut: Bool = false,
+    appsCategory: String? = nil, popsOut: Bool = false, ownsWindow: Bool = false,
     make: @escaping @MainActor () -> any KitbagTool
   ) {
     self.customIcon = customIcon
@@ -148,6 +154,7 @@ public struct ToolDescriptor: Identifiable {
     self.listedInApps = listedInApps
     self.appsCategory = appsCategory
     self.popsOut = popsOut
+    self.ownsWindow = ownsWindow
     self.id = id
     self.name = name
     self.symbol = symbol

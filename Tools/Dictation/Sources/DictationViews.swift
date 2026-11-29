@@ -147,7 +147,7 @@ struct DictationView: View {
 /// Which "setup" groups the person opened.
 @MainActor private final class SetupDisclosure: ObservableObject {
   @Published var whisper = false
-  @Published var gemma = false
+  @Published var local = false
   @Published var prompt = false
   @Published var test = false
   @Published var initialized = false
@@ -165,6 +165,56 @@ private struct TodayLine: View {
         "Today: \(DashboardView.duration(t.speakSeconds)) · \(t.words) words · \(DashboardView.money(t.cost))"
       )
     }
+  }
+}
+
+/// Language and model download for Apple's newer speech model.
+private struct AppleModelRows: View {
+  @ObservedObject var assets: AppleSpeechAssets
+  @ObservedObject var settings: DictationSettings
+
+  var body: some View {
+    Picker("Language", selection: $settings.language) {
+      Text("System language").tag("")
+      ForEach(choices, id: \.id) { Text($0.name).tag($0.id) }
+    }
+    .task(id: settings.language) { await assets.refresh(language: settings.language) }
+    LabeledContent("Model") {
+      switch assets.state {
+      case .checking:
+        ProgressView().controlSize(.small)
+      case .unsupported:
+        Text("Not available for this language")
+      case .missing:
+        Button(assets.error == nil ? "Download" : "Try Again") { assets.download() }.controlSize(.small)
+      case .downloading:
+        HStack(spacing: 6) {
+          ProgressView(value: assets.progress).frame(width: 90)
+          Text("\(Int(assets.progress * 100))%").monospacedDigit()
+          Button("Cancel") { assets.cancel() }.controlSize(.small)
+        }
+      case .ready:
+        Label("Ready · runs on this Mac", systemImage: "checkmark.circle.fill")
+          .foregroundStyle(KitbagUI.success)
+      }
+    }
+    if let error = assets.error {
+      Label(error, systemImage: "exclamationmark.triangle.fill")
+        .font(.callout).foregroundStyle(KitbagUI.danger)
+    }
+    Label(
+      "Apple's newer speech model, managed by macOS. Each language downloads once.",
+      systemImage: "info.circle"
+    )
+    .font(.callout).foregroundStyle(.secondary)
+  }
+
+  /// The model's languages, plus the one picked under another engine so the picker can still show it.
+  private var choices: [DictationSettings.ModelChoice] {
+    var ids = assets.languages
+    let picked = settings.language
+    if !picked.isEmpty && !ids.contains(picked) { ids.append(picked) }
+    return ids.map { .init(id: $0, name: DictationSettings.languageName($0)) }.sorted { $0.name < $1.name }
   }
 }
 
@@ -196,9 +246,9 @@ struct DictationSettingsView: View {
   @ObservedObject var model: DictationModel
   @ObservedObject var settings: DictationSettings
   @ObservedObject var local: LocalSetup
+  @ObservedObject var claude: ClaudeSetup
   @StateObject private var picker = ShortcutPicker()
   @StateObject private var ui = SetupDisclosure()
-  @ObservedObject private var providers = ProviderManager.shared
   @StateObject private var testBox = UIBox("")
 
   var body: some View {
@@ -267,7 +317,7 @@ struct DictationSettingsView: View {
 
   @ViewBuilder private var speechSection: some View {
     Section {
-      Picker("Speech to text", selection: $settings.engine) {
+      Picker("Speech to text", selection: $settings.speechTab) {
         Text("Apple").tag("apple")
         Text("Whisper").tag("whisper")
       }
@@ -275,10 +325,10 @@ struct DictationSettingsView: View {
       .labelsHidden()
       .onAppear {
         local.refresh()
-        if providers.lastChecked == nil { providers.refreshAll() }
+        if !claude.checked { claude.refresh() }
         if !ui.initialized {
           ui.whisper = !whisperReady
-          ui.gemma = !gemmaReady
+          ui.local = !localReady
           ui.initialized = true
         }
       }
@@ -311,16 +361,29 @@ struct DictationSettingsView: View {
         }
         DisclosureGroup("Whisper setup", isExpanded: $ui.whisper) { whisperRows }
       } else {
-        Picker("Language", selection: $settings.language) {
-          Text("System language").tag("")
-          ForEach(DictationSettings.languages) { Text($0.name).tag($0.id) }
-        }
-        hint(
-          "Built into macOS. No download needed, though it supports fewer languages.", "info.circle"
-        )
+        appleSpeechRows
       }
     } header: {
       Text("Speech to text")
+    }
+  }
+
+  /// The Apple tab: pick the recognizer (macOS 26 and later has two), then its own options.
+  @ViewBuilder private var appleSpeechRows: some View {
+    if AppleSpeechAssets.isSupported {
+      Picker("Recognition", selection: $settings.engine) {
+        Text("Classic").tag("apple")
+        Text("New on-device model").tag("analyzer")
+      }
+    }
+    if settings.engine == "analyzer" {
+      AppleModelRows(assets: model.speechAssets, settings: settings)
+    } else {
+      Picker("Language", selection: $settings.language) {
+        Text("System language").tag("")
+        ForEach(DictationSettings.languages) { Text($0.name).tag($0.id) }
+      }
+      hint("Built into macOS. No download needed, though it supports fewer languages.", "info.circle")
     }
   }
 
@@ -380,15 +443,14 @@ struct DictationSettingsView: View {
 
   // MARK: Cleanup
 
-  private var gemmaReady: Bool { local.ollamaPath != nil && local.gemmaReady }
+  private var localReady: Bool { local.ollamaPath != nil && local.localReady }
 
   @ViewBuilder private var cleanupSection: some View {
     Section {
       Picker("Cleanup", selection: $settings.provider) {
-        Text("Claude").tag("claude")
-        Text("Antigravity").tag("antigravity")
-        Text("Codex").tag("codex")
-        Text("Gemma").tag("gemma")
+        Text("Claude Code").tag("claude")
+        Text("Local Models").tag("local")
+        if AppleModel.status != .unsupported { Text("Apple AI").tag("apple") }
         Text("Off").tag("off")
       }
       .pickerStyle(.segmented)
@@ -396,35 +458,19 @@ struct DictationSettingsView: View {
 
       switch settings.provider {
       case "claude":
-        providerStatus(.claude)
+        claudeStatus
         Picker("Model", selection: $settings.model) {
           ForEach(DictationSettings.models) { Text($0.name).tag($0.id) }
         }
         Picker("Effort", selection: $settings.effort) {
           ForEach(DictationSettings.efforts) { Text($0.name).tag($0.id) }
         }
-        providerActions(.claude)
-      case "antigravity":
-        providerStatus(.antigravity)
-        Picker("Model", selection: $settings.agyModel) {
-          ForEach(DictationSettings.agyModels) { Text($0.name).tag($0.id) }
-        }
-        Picker("Effort", selection: $settings.agyEffort) {
-          ForEach(DictationSettings.simpleEfforts) { Text($0.name).tag($0.id) }
-        }
-        providerActions(.antigravity)
-      case "codex":
-        providerStatus(.codex)
-        Picker("Model", selection: $settings.codexModel) {
-          ForEach(DictationSettings.codexModels) { Text($0.name).tag($0.id) }
-        }
-        Picker("Effort", selection: $settings.codexEffort) {
-          ForEach(DictationSettings.simpleEfforts) { Text($0.name).tag($0.id) }
-        }
-        providerActions(.codex)
-      case "gemma":
-        status(ready: gemmaReady, ok: "Ready · runs on this Mac", todo: "Finish setup below")
-        DisclosureGroup("Gemma setup", isExpanded: $ui.gemma) { gemmaRows }
+        claudeActions
+      case "local":
+        status(ready: localReady, ok: "Ready · runs on this Mac", todo: "Finish setup below")
+        DisclosureGroup("Local model setup", isExpanded: $ui.local) { localRows }
+      case "apple":
+        appleRows
       default:
         hint("Your words are pasted exactly as recognized.", "info.circle")
       }
@@ -439,49 +485,63 @@ struct DictationSettingsView: View {
     }
   }
 
-  // MARK: Provider status and actions (Claude, Antigravity, Codex)
+  @ViewBuilder private var appleRows: some View {
+    switch AppleModel.status {
+    case .ready: status(ready: true, ok: "Ready · runs on this Mac", todo: "")
+    case .notEnabled: status(ready: false, ok: "", todo: "Turn on Apple Intelligence in System Settings")
+    case .downloading: status(ready: false, ok: "", todo: "macOS is still downloading the model")
+    case .unsupported: status(ready: false, ok: "", todo: "Not available on this Mac")
+    }
+    hint(
+      "A small model: fast and private, but it tidies less than the others. If its answer strays from your words, they are pasted as spoken.",
+      "info.circle")
+  }
 
-  private func providerStatus(_ id: AIProviderID) -> some View {
-    let st = providers.state(id)
-    let ready = st.installed && st.authenticated
-    return HStack(spacing: 8) {
-      Image(systemName: ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-        .foregroundStyle(ready ? KitbagUI.success : KitbagUI.warning)
+  // MARK: Claude Code status and actions
+
+  private var claudeStatus: some View {
+    HStack(spacing: 8) {
+      Image(systemName: claude.ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+        .foregroundStyle(claude.ready ? KitbagUI.success : KitbagUI.warning)
       VStack(alignment: .leading, spacing: 1) {
-        Text(st.installed ? st.authSummary : "\(id.displayName) isn't installed")
-          .font(.callout.weight(.medium))
-        if st.installed, let v = st.version {
-          Text("\(id.binaryName) \(v)").font(.caption).foregroundStyle(.secondary)
+        Group {
+          if !claude.checked {
+            Text("Checking Claude Code…")
+          } else if !claude.installed {
+            Text("Claude Code isn't installed")
+          } else {
+            Text(claude.auth?.summary ?? String(localized: "Couldn't check sign-in"))
+          }
+        }
+        .font(.callout.weight(.medium))
+        if let v = claude.version {
+          Text("claude \(v)").font(.caption).foregroundStyle(.secondary)
         }
       }
       Spacer()
     }
   }
 
-  @ViewBuilder private func providerActions(_ id: AIProviderID) -> some View {
-    let st = providers.state(id)
-    LabeledContent(id.displayName) {
+  @ViewBuilder private var claudeActions: some View {
+    LabeledContent("Claude Code") {
       HStack(spacing: 8) {
-        if let busy = st.busyAction {
+        if let busy = claude.busy {
           ProgressView().controlSize(.small)
           Text(busy).font(.caption).foregroundStyle(.secondary)
-        } else if !st.installed {
-          Button("Install") { providers.install(id) }.controlSize(.small)
+        } else if !claude.installed {
+          Button("Install") { claude.install() }.controlSize(.small).disabled(!claude.checked)
         } else {
-          if !st.authenticated { Button("Sign in") { providers.signIn(id) }.controlSize(.small) }
-          Button("Update") { providers.update(id) }.controlSize(.small)
+          if !claude.ready { Button("Sign in") { claude.signIn() }.controlSize(.small) }
+          Button("Update") { claude.update() }.controlSize(.small)
+          Button("Refresh") { claude.refresh() }.controlSize(.small)
         }
-        Button("Manage AI Agent Providers…") {
-          NotificationCenter.default.post(name: .kitbagOpenSettings, object: "providers")
-        }
-        .controlSize(.small)
       }
     }
-    if let e = st.error {
+    if let e = claude.error {
       HStack {
         Text(e).font(.caption).foregroundStyle(KitbagUI.danger)
         Spacer()
-        Button("Dismiss") { providers.dismissError(id) }.controlSize(.mini)
+        Button("Dismiss") { claude.error = nil }.controlSize(.mini)
       }
     }
   }
@@ -489,7 +549,8 @@ struct DictationSettingsView: View {
   // MARK: Editable clean-up prompt
 
   @ViewBuilder private var promptSection: some View {
-    if settings.provider != "off" {
+    // Apple's model uses its own short instructions, so there is nothing to edit for it.
+    if settings.provider != "off" && settings.provider != "apple" {
       Section {
         DisclosureGroup(isExpanded: $ui.prompt) {
           TextEditor(text: $settings.cleanupPrompt)
@@ -575,7 +636,7 @@ struct DictationSettingsView: View {
     }
   }
 
-  @ViewBuilder private var gemmaRows: some View {
+  @ViewBuilder private var localRows: some View {
     LabeledContent("Ollama") {
       if let busy = local.ollamaBusy, busy == "Removing…" || busy == "Installing…" {
         HStack(spacing: 6) {
@@ -591,28 +652,28 @@ struct DictationSettingsView: View {
         Button("Install") { local.installOllama() }.controlSize(.small)
       }
     }
-    Picker("Model", selection: $settings.gemmaModel) {
-      ForEach(gemmaChoices) { Text($0.name).tag($0.id) }
+    Picker("Model", selection: $settings.localModel) {
+      ForEach(localChoices) { Text($0.name).tag($0.id) }
     }
-    .onChange(of: settings.gemmaModel) { _, _ in local.refresh() }
+    .onChange(of: settings.localModel) { _, _ in local.refresh() }
     LabeledContent("Other Ollama model") {
-      TextField("Model", text: $settings.gemmaModel)
+      TextField("Model", text: $settings.localModel)
         .labelsHidden()
         .textFieldStyle(.roundedBorder)
         .frame(width: 160)
         .multilineTextAlignment(.trailing)
     }
     LabeledContent("Model file") {
-      if local.ollamaBusy != nil && local.gemmaReady {
+      if local.ollamaBusy != nil && local.localReady {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
           Text(local.ollamaBusy ?? "")
         }
-      } else if local.gemmaReady {
+      } else if local.localReady {
         HStack(spacing: 10) {
           Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(
             KitbagUI.success)
-          Button("Delete", role: .destructive) { local.deleteGemma() }.controlSize(.small)
+          Button("Delete", role: .destructive) { local.deleteLocalModel() }.controlSize(.small)
         }
       } else if local.ollamaPath == nil {
         Text("Install Ollama first").foregroundStyle(.secondary)
@@ -622,15 +683,15 @@ struct DictationSettingsView: View {
           Text(busy).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
       } else {
-        Button("Download") { local.downloadGemma() }.controlSize(.small)
+        Button("Download") { local.downloadLocalModel() }.controlSize(.small)
       }
     }
   }
 
-  private var gemmaChoices: [LocalSetup.Option] {
-    let known = LocalSetup.gemmaModels
-    if known.contains(where: { $0.id == settings.gemmaModel }) { return known }
-    return known + [LocalSetup.Option(id: settings.gemmaModel, name: settings.gemmaModel)]
+  private var localChoices: [LocalSetup.Option] {
+    let known = LocalSetup.localModels
+    if known.contains(where: { $0.id == settings.localModel }) { return known }
+    return known + [LocalSetup.Option(id: settings.localModel, name: settings.localModel)]
   }
 
   private var installed: some View {

@@ -32,6 +32,7 @@ public final class DictationTool: KitbagTool {
 
   public func makeSettingsView() -> AnyView? {
     guard let model else { return nil }
-    return AnyView(DictationSettingsView(model: model, settings: model.settings, local: model.local))
+    return AnyView(DictationSettingsView(model: model, settings: model.settings, local: model.local,
+        claude: model.claude))
   }
 }

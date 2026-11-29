@@ -6,6 +6,11 @@ let package = Package(
   name: "Kitbag",
   platforms: [.macOS(.v14)],
   products: [.executable(name: "Kitbag", targets: ["Kitbag"])],
+  dependencies: [
+    // Terminal emulator behind Script Runner. Pinned: 1.12 and later ship Metal shaders, which
+    // can't be compiled with only the Command Line Tools.
+    .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.11.2")
+  ],
   targets: [
     .target(name: "KitbagCore", path: "Core/Sources"),
     .testTarget(name: "KitbagCoreTests", dependencies: ["KitbagCore"], path: "Core/Tests"),
@@ -57,12 +62,19 @@ let package = Package(
     .testTarget(
       name: "VideoPlayerTests", dependencies: ["VideoPlayer"], path: "Tools/VideoPlayer/Tests"),
 
+    .target(
+      name: "ScriptRunner",
+      dependencies: ["KitbagCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
+      path: "Tools/ScriptRunner/Sources"),
+    .testTarget(
+      name: "ScriptRunnerTests", dependencies: ["ScriptRunner"], path: "Tools/ScriptRunner/Tests"),
+
     .executableTarget(
       name: "Kitbag",
       dependencies: [
         "KitbagCore", "FileShelf", "SystemMonitor", "SpeedTest", "DevTools",
         "Audio",
-        "Blip", "Apps", "Calculator", "Mirror", "Dictation", "Clipboard", "Authenticator", "VideoPlayer",
+        "Blip", "Apps", "Calculator", "Mirror", "Dictation", "Clipboard", "Authenticator", "VideoPlayer", "ScriptRunner",
       ],
       path: "App/Sources"),
   ],

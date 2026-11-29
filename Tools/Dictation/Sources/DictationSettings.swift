@@ -63,36 +63,6 @@ final class DictationSettings: ObservableObject {
     ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5"),
   ]
 
-  /// Effort levels Antigravity and Codex accept; "" leaves the model's own default.
-  static let simpleEfforts = [
-    ModelChoice(id: "low", name: "Low (fastest)"),
-    ModelChoice(id: "medium", name: "Medium"),
-    ModelChoice(id: "high", name: "High"),
-    ModelChoice(id: "", name: "Model default"),
-  ]
-
-  /// Models the Antigravity CLI (`agy models`) offers for clean-up.
-  static let agyModels = [
-    ModelChoice(id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (fastest)"),
-    ModelChoice(id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)"),
-    ModelChoice(id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)"),
-    ModelChoice(id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)"),
-    ModelChoice(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
-    ModelChoice(id: "gemini-4-argon-low", name: "Gemini 4 Argon (Low)"),
-    ModelChoice(id: "gemini-4-argon-medium", name: "Gemini 4 Argon (Medium)"),
-    ModelChoice(id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
-    ModelChoice(id: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)"),
-  ]
-
-  /// Models the Codex CLI can use; "" leaves Codex's own default (works on every plan).
-  static let codexModels = [
-    ModelChoice(id: "", name: "Codex default"),
-    ModelChoice(id: "gpt-5.6-terra", name: "GPT-5.6 Terra"),
-    ModelChoice(id: "gpt-6-luna", name: "GPT-6 Luna"),
-    ModelChoice(id: "gpt-5.4-mini", name: "GPT-5.4 Mini"),
-    ModelChoice(id: "gpt-5.4", name: "GPT-5.4"),
-  ]
-
   /// Effort levels Claude Code accepts; "" leaves the model's own default.
   static let efforts = [
     ModelChoice(id: "low", name: "Low (fastest)"),
@@ -111,46 +81,60 @@ final class DictationSettings: ObservableObject {
     }.sorted { $0.name < $1.name }
   }()
 
+  /// A locale's name in the Mac's language, for the language pickers.
+  static func languageName(_ id: String) -> String {
+    Locale.current.localizedString(forIdentifier: id) ?? id
+  }
+
   private let defaults: UserDefaults
 
   @Published var shortcut: Shortcut { didSet { save() } }
-  /// Who cleans the transcript up: "claude", "antigravity", "codex", "gemma" (local, through Ollama) or "off".
+  /// Who cleans the transcript up: "claude", "local" (a model in Ollama), "apple" (the model built
+  /// into macOS) or "off".
   @Published var provider: String { didSet { defaults.set(provider, forKey: "dictation.provider") } }
-  /// Who turns speech into text: "apple" (built in) or "whisper" (whisper.cpp on this Mac).
-  @Published var engine: String { didSet { defaults.set(engine, forKey: "dictation.engine") } }
+  /// Who turns speech into text: "apple" (the classic recognizer), "analyzer" (Apple's newer model,
+  /// macOS 26 and later) or "whisper" (whisper.cpp on this Mac).
+  @Published var engine: String {
+    didSet {
+      defaults.set(engine, forKey: "dictation.engine")
+      if engine != "whisper" { appleEngine = engine }
+    }
+  }
+  /// The Apple recognizer used last, so coming back from Whisper keeps it.
+  private(set) var appleEngine: String { didSet { defaults.set(appleEngine, forKey: "dictation.appleEngine") } }
   @Published var whisperModel: String { didSet { defaults.set(whisperModel, forKey: "dictation.whisperModel") } }
   @Published var whisperLanguage: String { didSet { defaults.set(whisperLanguage, forKey: "dictation.whisperLanguage") } }
   /// Languages you picked, as Whisper codes joined by commas. Empty means any language.
   @Published var whisperAllowed: String { didSet { defaults.set(whisperAllowed, forKey: "dictation.whisperAllowed") } }
-  /// An Ollama model tag, for example "gemma3:4b".
-  @Published var gemmaModel: String { didSet { defaults.set(gemmaModel, forKey: "dictation.gemmaModel") } }
+  /// An Ollama model tag, for example "gemma3:4b". Saved under its old name so a chosen model is kept.
+  @Published var localModel: String { didSet { defaults.set(localModel, forKey: "dictation.gemmaModel") } }
   @Published var model: String { didSet { defaults.set(model, forKey: "dictation.model") } }
   /// Language the recognizer listens for (a locale id such as "hi-IN"); "" follows the system language.
   @Published var language: String { didSet { defaults.set(language, forKey: "dictation.language") } }
   @Published var effort: String { didSet { defaults.set(effort, forKey: "dictation.effort") } }
-  @Published var agyModel: String { didSet { defaults.set(agyModel, forKey: "dictation.agyModel") } }
-  @Published var agyEffort: String { didSet { defaults.set(agyEffort, forKey: "dictation.agyEffort") } }
-  @Published var codexModel: String { didSet { defaults.set(codexModel, forKey: "dictation.codexModel") } }
-  @Published var codexEffort: String { didSet { defaults.set(codexEffort, forKey: "dictation.codexEffort") } }
-  /// The instructions every clean-up provider gets. Empty falls back to the built-in default.
+  /// The instructions clean-up providers get (all but Apple's, which needs its own). Empty falls back
+  /// to the built-in default.
   @Published var cleanupPrompt: String { didSet { defaults.set(cleanupPrompt, forKey: "dictation.cleanupPrompt") } }
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let wasOff = defaults.object(forKey: "dictation.refine") as? Bool == false  // older versions
-    provider = defaults.string(forKey: "dictation.provider") ?? (wasOff ? "off" : "claude")
-    engine = defaults.string(forKey: "dictation.engine") ?? "apple"
+    let savedProvider = defaults.string(forKey: "dictation.provider") ?? (wasOff ? "off" : "claude")
+    provider = Self.migrated(provider: savedProvider, appleSupported: AppleModel.status != .unsupported)
+    let savedEngine = defaults.string(forKey: "dictation.engine") ?? "apple"
+    let usable = savedEngine == "analyzer" && !AppleSpeechAssets.isSupported ? "apple" : savedEngine
+    engine = usable
+    let savedApple = defaults.string(forKey: "dictation.appleEngine")
+    appleEngine =
+      usable != "whisper"
+      ? usable : (savedApple == "analyzer" && AppleSpeechAssets.isSupported ? "analyzer" : "apple")
     whisperModel = defaults.string(forKey: "dictation.whisperModel") ?? "large-v3-turbo-q5_0"
     whisperLanguage = defaults.string(forKey: "dictation.whisperLanguage") ?? "auto"
     whisperAllowed = defaults.string(forKey: "dictation.whisperAllowed") ?? ""
-    gemmaModel = defaults.string(forKey: "dictation.gemmaModel") ?? "gemma3:4b"
+    localModel = defaults.string(forKey: "dictation.gemmaModel") ?? "gemma3:4b"
     model = defaults.string(forKey: "dictation.model") ?? Self.models[0].id
     effort = defaults.string(forKey: "dictation.effort") ?? "low"
     language = defaults.string(forKey: "dictation.language") ?? ""
-    agyModel = defaults.string(forKey: "dictation.agyModel") ?? Self.agyModels[0].id
-    agyEffort = defaults.string(forKey: "dictation.agyEffort") ?? "low"
-    codexModel = defaults.string(forKey: "dictation.codexModel") ?? ""
-    codexEffort = defaults.string(forKey: "dictation.codexEffort") ?? "low"
     cleanupPrompt = defaults.string(forKey: "dictation.cleanupPrompt") ?? ClaudeCLI.instructions
     if let code = defaults.object(forKey: "dictation.key") as? Int,
       let mods = defaults.object(forKey: "dictation.mods") as? Int,
@@ -159,6 +143,26 @@ final class DictationSettings: ObservableObject {
       shortcut = Shortcut(keyCode: UInt32(code), modifiers: UInt32(mods), label: label)
     } else {
       shortcut = .fn
+    }
+  }
+
+  /// A saved clean-up choice as this version knows it. Gemma became "local"; choices that were removed
+  /// (Antigravity, Codex) turn clean-up off, so words are never sent to a service that wasn't picked.
+  static func migrated(provider: String, appleSupported: Bool) -> String {
+    switch provider {
+    case "claude", "local", "off": return provider
+    case "gemma": return "local"
+    case "apple": return appleSupported ? "apple" : "off"
+    default: return "off"
+    }
+  }
+
+  /// The speech tab shown: "apple" (either recognizer) or "whisper".
+  var speechTab: String {
+    get { engine == "whisper" ? "whisper" : "apple" }
+    set {
+      guard newValue != speechTab else { return }
+      engine = newValue == "whisper" ? "whisper" : appleEngine
     }
   }
 
