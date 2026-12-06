@@ -33,6 +33,8 @@ final class DictationModel: ObservableObject {
   private let silencer = Silencer()
   private let hotKey = GlobalHotKey()
   private let escKey = GlobalHotKey()
+  private let lockKey = GlobalHotKey()
+  private var processing: Task<Void, Never>?
   private let guide = AccessibilityGuide()
   private let fnWatcher = FnKeyWatcher()
   private var fnDownAt: Date?
@@ -53,11 +55,13 @@ final class DictationModel: ObservableObject {
   func start() throws {
     hotKey.onPress = { [weak self] in self?.toggle() }
     escKey.onPress = { [weak self] in self?.cancel() }
+    lockKey.onPress = { [weak self] in self?.lockToggle() }
     fnWatcher.onDown = { [weak self] in self?.fnDown() }
     fnWatcher.onUp = { [weak self] in self?.fnUp() }
     appleCapture.onLevel = { [weak self] in self?.overlay.state.push($0) }
     whisper.onLevel = { [weak self] in self?.overlay.state.push($0) }
     settings.$shortcut.dropFirst().sink { [weak self] _ in _ = self?.registerHotKey() }.store(in: &bag)
+    settings.$lockShortcut.dropFirst().sink { [weak self] _ in _ = self?.registerHotKey() }.store(in: &bag)
     refreshStatus()
     guard registerHotKey() else {
       throw StartError(
@@ -70,26 +74,54 @@ final class DictationModel: ObservableObject {
     silencer.restore()
     hotKey.unregister()
     escKey.unregister()
+    lockKey.unregister()
     fnWatcher.stop()
     bag.removeAll()
     guide.close()
     local.stop()
   }
 
+  /// Hold-to-talk needs the Globe key as the main shortcut; double-tapping it locks dictation on
+  /// unless the lock shortcut was changed to a key combination.
+  private var holdEnabled: Bool { settings.shortcut.isFn }
+  private var doubleTapEnabled: Bool { settings.lockShortcut == nil }
+
   func registerHotKey() -> Bool {
-    if settings.shortcut.isFn {
-      hotKey.unregister()
-      fnWatcher.start()
-      return true
+    lockKey.unregister()
+    var ok = true
+    if let lock = settings.lockShortcut {
+      ok = lockKey.register(keyCode: lock.keyCode, modifiers: lock.modifiers)
     }
-    fnWatcher.stop()
-    return hotKey.register(keyCode: settings.shortcut.keyCode, modifiers: settings.shortcut.modifiers)
+    if holdEnabled || doubleTapEnabled {
+      fnWatcher.start()
+    } else {
+      fnWatcher.stop()
+    }
+    if holdEnabled {
+      hotKey.unregister()
+      return ok
+    }
+    return hotKey.register(keyCode: settings.shortcut.keyCode, modifiers: settings.shortcut.modifiers) && ok
+  }
+
+  /// The lock shortcut as a key combination: switches dictation on (staying on) or off.
+  private func lockToggle() {
+    fnTriggered = false
+    switch phase {
+    case .idle:
+      locked = true
+      begin()
+    case .listening:
+      if locked { finish() } else { locked = true }
+    case .processing: break
+    }
   }
 
   /// Frees the shortcut while the person is choosing a new one.
   func pauseHotKey(_ paused: Bool) {
     if paused {
       hotKey.unregister()
+      lockKey.unregister()
       fnWatcher.stop()
     } else {
       _ = registerHotKey()
@@ -112,13 +144,13 @@ final class DictationModel: ObservableObject {
     let now = Date()
     fnDownAt = now
     if locked {  // second click of the stop
-      if let t = lastTapAt, now.timeIntervalSince(t) < Self.doubleClickWindow {
+      if doubleTapEnabled, let t = lastTapAt, now.timeIntervalSince(t) < Self.doubleClickWindow {
         lastTapAt = nil
         finish()
       }
       return
     }
-    if phase == .idle && !starting {
+    if holdEnabled && phase == .idle && !starting {
       fnTriggered = true
       abortStart = false
       stopAfterStart = false
@@ -137,17 +169,19 @@ final class DictationModel: ObservableObject {
     }
     if held >= Self.holdThreshold {  // hold to speak: let go to finish
       lastTapAt = nil
-      if phase == .listening { finish() } else if starting { stopAfterStart = true }
+      if holdEnabled {
+        if phase == .listening { finish() } else if starting { stopAfterStart = true }
+      }
       return
     }
-    if let t = lastTapAt, now.timeIntervalSince(t) < Self.doubleClickWindow {  // double click: keep going
+    if doubleTapEnabled, let t = lastTapAt, now.timeIntervalSince(t) < Self.doubleClickWindow {  // double click: keep going
       lastTapAt = nil
       locked = true
       if phase == .idle && !starting { begin() }
       return
     }
     lastTapAt = now  // a single click: not dictation (yet), so drop the recording quietly
-    stopSilently()
+    if holdEnabled { stopSilently() }
   }
 
   private func stopSilently() {
@@ -256,12 +290,14 @@ final class DictationModel: ObservableObject {
     let sink = testSink
     endTest()
     phase = .processing
-    escKey.unregister()
+    _ = escKey.register(keyCode: 53, modifiers: 0)  // esc also cancels while it is being processed
     overlay.state.mode = .processing
     let spoke = listeningSince.map { Date().timeIntervalSince($0) } ?? 0
     listeningSince = nil
-    Task {
+    processing = Task {
+      defer { if !Task.isCancelled { processing = nil; escKey.unregister() } }
       let raw = await recorder.stop()
+      if Task.isCancelled { return }
       silencer.restore()  // recording is over: bring the sound back before the slow clean-up
       guard !raw.isEmpty else {
         phase = .idle
@@ -314,6 +350,7 @@ final class DictationModel: ObservableObject {
         }
       default: break
       }
+      if Task.isCancelled { return }
       if let sink {
         phase = .idle
         sink(text)
@@ -340,6 +377,16 @@ final class DictationModel: ObservableObject {
 
   private func cancel() {
     locked = false
+    if phase == .processing {  // esc while it is being processed: drop it, paste nothing
+      processing?.cancel()
+      processing = nil
+      escKey.unregister()
+      silencer.restore()
+      phase = .idle
+      overlay.hide()
+      endTest()
+      return
+    }
     guard phase == .listening else { return }
     escKey.unregister()
     recorder.cancel()

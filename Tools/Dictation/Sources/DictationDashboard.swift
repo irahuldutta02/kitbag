@@ -19,6 +19,8 @@ enum DictationDashboard {
       w.isMovableByWindowBackground = true
       w.contentViewController = NSHostingController(rootView: DashboardView())
       w.isReleasedWhenClosed = false
+      w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      w.level = .floating
       w.center()
       window = w
     }
@@ -114,6 +116,7 @@ struct DashboardView: View {
       .padding(.top, 14)
       .padding(.bottom, 24)
     }
+    .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
     .frame(minWidth: 700, minHeight: 560)
   }
 

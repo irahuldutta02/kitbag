@@ -25,6 +25,7 @@ public final class DictationTool: KitbagTool {
 
   public func menuVisibilityChanged(_ visible: Bool) { if visible { model?.refreshStatus() } }
 
+  /// Your dictation history and statistics go into the app-wide backup (even while Dictation is off).
   public func makeMenuView() -> AnyView {
     guard let model else { return AnyView(EmptyView()) }
     return AnyView(DictationView(model: model))

@@ -84,4 +84,14 @@ private func bytes(_ hex: String) -> [UInt8] {
     #expect(read == [e.uri])
     #expect(OTPImport.parse(read[0]).first?.secret == e.secret)
   }
+
+  @Test func cleansLinkStyleNames() {
+    #expect(LabelText.clean("Amazon+Web+Services+(AWS)") == "Amazon Web Services (AWS)")
+    #expect(LabelText.clean("Tom%20%26%20Jerry") == "Tom & Jerry")
+    #expect(LabelText.clean("Ben &amp; Jerry&#39;s") == "Ben & Jerry's")
+    #expect(LabelText.clean("C++") == "C++")
+    #expect(LabelText.clean("name+tag@example.com") == "name+tag@example.com")
+    let e = OTPImport.parse("otpauth://totp/AWS:me@x.com?secret=JBSWY3DPEHPK3PXP&issuer=Amazon+Web+Services+%28AWS%29").first
+    #expect(e?.issuer == "Amazon Web Services (AWS)")
+  }
 }

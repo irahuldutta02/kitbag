@@ -168,6 +168,7 @@ public final class Updater: ObservableObject {
   private func latestRelease() async throws -> UpdateRelease {
     var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
     request.timeoutInterval = 20
+    NetworkMonitor.note("Update check", request.url?.absoluteString ?? "")
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")  // a generic name; nothing about you
     let data: Data, response: URLResponse
@@ -239,6 +240,7 @@ public final class Updater: ObservableObject {
     guard UpdateTrust.isTrusted(url) else { throw UpdateError.untrustedURL(url.host ?? "unknown") }
     var request = URLRequest(url: url)
     request.timeoutInterval = 20
+    NetworkMonitor.note("Update checksum", url.absoluteString)
     request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")
     let data: Data
     do { data = try await fetch(request).0 } catch { throw UpdateError.network(error.localizedDescription) }

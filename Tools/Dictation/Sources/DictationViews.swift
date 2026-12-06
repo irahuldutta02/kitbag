@@ -40,77 +40,10 @@ struct DictationView: View {
       TodaySummary()
 
       Divider().opacity(0.45)
-      HistoryList()
+      DictationHistoryList(height: 180)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .card(padding: 11)
-  }
-
-  /// The last 50 dictations, each with a copy button.
-  private struct HistoryList: View {
-    @ObservedObject var stats = DictationStats.shared
-    @StateObject private var copied = UIBox<UUID?>(nil)
-
-    var body: some View {
-      let items = stats.history
-      VStack(alignment: .leading, spacing: 6) {
-        SectionEyebrow("Recent dictations")
-        if items.isEmpty {
-          VStack(spacing: 6) {
-            Image(systemName: "text.bubble")
-              .font(.system(size: 22, weight: .light))
-              .foregroundStyle(.tertiary)
-            Text("Nothing yet. Your last 50 dictations show up here.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .multilineTextAlignment(.center)
-          }
-          .frame(maxWidth: .infinity)
-          .frame(height: 180)
-        } else {
-          ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-              ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                if i > 0 { Divider().opacity(0.4) }
-                row(item)
-              }
-            }
-          }
-          .frame(height: 180)
-        }
-      }
-    }
-
-    private func row(_ item: DictationSession) -> some View {
-      HStack(alignment: .top, spacing: 8) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(item.text ?? "")
-            .font(.callout)
-            .lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          Text(item.date, format: .dateTime.month(.abbreviated).day().hour().minute())
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
-        }
-        Button {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(item.text ?? "", forType: .string)
-          withAnimation { copied.value = item.id }
-          Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            withAnimation { if copied.value == item.id { copied.value = nil } }
-          }
-        } label: {
-          Image(systemName: copied.value == item.id ? "checkmark" : "doc.on.doc")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(copied.value == item.id ? KitbagUI.success : .secondary)
-            .frame(width: 22, height: 22)
-        }
-        .buttonStyle(.plain)
-        .help("Copy")
-      }
-      .padding(.vertical, 6)
-    }
   }
 
   private struct TodaySummary: View {
@@ -289,9 +222,25 @@ struct DictationSettingsView: View {
         }
         .controlSize(.small)
       }
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Hands-free (lock on/off)")
+          Text("Keeps dictation on without holding a key").font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Keycap(
+          text: picker.recordingLock ? "Press new keys…" : (settings.lockShortcut?.display ?? "Double-tap 🌐 fn"),
+          highlighted: picker.recordingLock)
+        if settings.lockShortcut != nil && !picker.recordingLock {
+          Button("Use double-tap fn") { settings.lockShortcut = nil }.controlSize(.small)
+        }
+        Button(picker.recordingLock ? "Cancel" : "Change") {
+          picker.recordingLock ? stopRecording() : startRecording(lock: true)
+        }
+        .controlSize(.small)
+      }
       if settings.shortcut.isFn {
         hint("Hold to talk, release to paste", "hand.tap.fill")
-        hint("Double-tap to start hands-free, double-tap again to stop", "repeat")
         HStack {
           hint("Set “Press 🌐 key to” to Do Nothing", "info.circle")
           Spacer()
@@ -300,11 +249,16 @@ struct DictationSettingsView: View {
       } else {
         hint("Press to start, press again to finish", "hand.tap.fill")
       }
-      hint("Esc cancels while listening", "escape")
+      if settings.lockShortcut == nil {
+        hint("Double-tap the Globe key to start hands-free, double-tap again to stop", "repeat")
+      } else {
+        hint("Press the hands-free shortcut to start, press it again to stop", "repeat")
+      }
+      hint("Esc cancels while listening or processing, and nothing is pasted", "escape")
     } header: {
       Text("Shortcut")
     }
-    .onDisappear { if picker.recording { stopRecording() } }
+    .onDisappear { if picker.recording || picker.recordingLock { stopRecording() } }
   }
 
   private func hint(_ text: LocalizedStringKey, _ symbol: String) -> some View {
@@ -723,6 +677,16 @@ struct DictationSettingsView: View {
 
   @ViewBuilder private var statisticsSection: some View {
     Section {
+      Picker("Keep history", selection: $settings.historyLimit) {
+        ForEach(DictationSettings.historyChoices, id: \.self) { n in
+          Text(n == 0 ? "Off" : "Last \(n) dictations").tag(n)
+        }
+      }
+      HStack {
+        Text("Open the history from the Apps tab, or here.").font(.caption).foregroundStyle(.secondary)
+        Spacer()
+        Button("Open History") { DictationHistory.show() }.controlSize(.small)
+      }
       HStack {
         TodayLine().font(.callout)
         Spacer()
@@ -735,8 +699,9 @@ struct DictationSettingsView: View {
 
   // MARK: Choosing a shortcut
 
-  private func startRecording() {
-    picker.recording = true
+  private func startRecording(lock: Bool = false) {
+    if picker.recording || picker.recordingLock { stopRecording() }
+    if lock { picker.recordingLock = true } else { picker.recording = true }
     model.pauseHotKey(true)
     picker.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
       if e.keyCode == 53 {  // esc
@@ -748,8 +713,8 @@ struct DictationSettingsView: View {
         NSSound.beep()
         return nil
       }  // needs at least one modifier key
-      settings.shortcut = Shortcut(
-        keyCode: UInt32(e.keyCode), modifiers: mods, label: Shortcut.label(for: e))
+      let chosen = Shortcut(keyCode: UInt32(e.keyCode), modifiers: mods, label: Shortcut.label(for: e))
+      if lock { settings.lockShortcut = chosen } else { settings.shortcut = chosen }
       stopRecording()
       return nil
     }
@@ -759,11 +724,13 @@ struct DictationSettingsView: View {
     if let m = picker.monitor { NSEvent.removeMonitor(m) }
     picker.monitor = nil
     picker.recording = false
+    picker.recordingLock = false
     model.pauseHotKey(false)
   }
 }
 
 @MainActor private final class ShortcutPicker: ObservableObject {
   @Published var recording = false
+  @Published var recordingLock = false
   var monitor: Any?
 }

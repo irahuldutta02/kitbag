@@ -111,6 +111,7 @@ struct AuthenticatorView: View {
               }
             }
           }
+          .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
           .frame(height: min(CGFloat(list.count) * 92 + (ui.expanded == nil ? 0 : 72), 360))
         }
       }

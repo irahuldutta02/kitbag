@@ -104,7 +104,10 @@ public final class ToolManager: ObservableObject {
     let wasActive = active[id] != nil
     if on && isAvailable(d) {
       activate(d)
-      if !wasActive { active[id]?.switchedOnByUser() }
+      if !wasActive, active[id] != nil {
+        active[id]?.switchedOnByUser()
+        NotificationCenter.default.post(name: .kitbagToolStarted, object: id)
+      }
     } else {
       deactivate(id)
     }
@@ -113,6 +116,9 @@ public final class ToolManager: ObservableObject {
   public var enabledTools: [(descriptor: ToolDescriptor, tool: any KitbagTool)] {
     descriptors.compactMap { d in active[d.id].map { (d, $0) } }
   }
+
+  /// Everything the running tools add to a backup.
+  public var backupSections: [BackupSection] { enabledTools.flatMap { $0.tool.backupSections } }
 
   /// Only the tool whose tab is showing counts as visible; nil means the menu is closed.
   public func setVisibleTool(_ id: String?) {

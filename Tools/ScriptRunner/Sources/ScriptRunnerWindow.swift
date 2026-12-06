@@ -6,13 +6,14 @@ import SwiftUI
   @Published var pinned = false
 }
 
-/// The resizable Script Runner window. Closing it leaves running scripts running.
+/// The resizable Script Runner window. Closing it closes Script Runner: running scripts are stopped.
 @MainActor
 final class ScriptWindowController: NSObject, NSWindowDelegate {
   private let model: ScriptRunnerModel
   private let state = ScriptWindowState()
   private var window: ScriptWindow?
-  private var pinObserver: AnyCancellable?
+  /// Called when the person closes the window (not when Script Runner is switched off).
+  var onClosedByUser: (() -> Void)?
 
   init(model: ScriptRunnerModel) { self.model = model }
 
@@ -20,7 +21,7 @@ final class ScriptWindowController: NSObject, NSWindowDelegate {
     if window == nil {
       let w = ScriptWindow(
         contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
-        styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel], backing: .buffered,
         defer: false)
       w.title = String(localized: "Script Runner")
       w.model = model
@@ -30,15 +31,23 @@ final class ScriptWindowController: NSObject, NSWindowDelegate {
       w.setContentSize(NSSize(width: 980, height: 680))
       w.contentMinSize = NSSize(width: 660, height: 440)
       w.isReleasedWhenClosed = false
-      w.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
+      w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
       w.delegate = self
       w.center()
       w.setFrameAutosaveName("KitbagScriptRunner")
       window = w
-      pinObserver = state.$pinned.sink { [weak w] on in w?.level = on ? .floating : .normal }
+      w.level = .floating  // above full-screen apps
+      w.isFloatingPanel = true
+      w.hidesOnDeactivate = false
     }
     model.refresh()
-    NSApp.activate(ignoringOtherApps: true)
+    // Opens on the screen and Space you are looking at, even a full-screen one. Not activating
+    // Kitbag keeps macOS from switching Spaces away from what you were doing.
+    if let w = window, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main,
+      !screen.visibleFrame.intersects(w.frame)
+    {
+      w.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - w.frame.width / 2, y: screen.visibleFrame.midY - w.frame.height / 2))
+    }
     window?.makeKeyAndOrderFront(nil)
   }
 
@@ -55,15 +64,18 @@ final class ScriptWindowController: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     model.save()
-    pinObserver = nil
     window?.contentViewController = nil
     window = nil
+    onClosedByUser?()
   }
 }
 
 /// Kitbag has no menu bar menus, so the window handles its own keyboard shortcuts.
-final class ScriptWindow: NSWindow {
+final class ScriptWindow: NSPanel {
   weak var model: ScriptRunnerModel?
+
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { true }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])

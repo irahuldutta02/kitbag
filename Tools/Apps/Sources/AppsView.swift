@@ -6,7 +6,7 @@ struct AppsView: View {
 
   var body: some View {
     let groups = model.groupedVisible
-    VStack(spacing: 10) {
+    VStack(spacing: 8) {
       if model.shortcut != nil, !model.shortcutWorks {
         Label("Shortcut is taken by another app.", systemImage: "exclamationmark.triangle.fill")
           .font(.caption)
@@ -30,28 +30,21 @@ struct AppsView: View {
         .padding(.vertical, 18)
         .card()
       } else {
-        ForEach(groups) { group in
-          VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(Array(groups.enumerated()), id: \.element.id) { gi, group in
+            HStack(spacing: 4) {
               Image(systemName: group.symbol)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .semibold))
               SectionEyebrow(group.title)
             }
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
-            .padding(.bottom, 6)
-
-            ForEach(Array(group.switches.enumerated()), id: \.element.id) { i, sw in
-              if i > 0 { Divider().opacity(0.45).padding(.vertical, 5) }
-              switchRow(sw)
-            }
-            ForEach(Array(group.apps.enumerated()), id: \.element.id) { i, app in
-              if i > 0 || !group.switches.isEmpty { Divider().opacity(0.45).padding(.vertical, 5) }
-              row(app)
-            }
+            .padding(.top, gi == 0 ? 0 : 8)
+            .padding(.bottom, 2)
+            ForEach(group.apps) { app in row(app) }
           }
-          .card(padding: 11)
         }
+        .card(padding: 8)
       }
 
       if let n = model.notice {
@@ -73,73 +66,28 @@ struct AppsView: View {
     }
   }
 
-  /// One of Kitbag's own tools, switched like the apps below it.
-  private func switchRow(_ sw: ToolSwitch) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: sw.symbol)
-        .font(.system(size: 14, weight: .semibold))
-        .foregroundStyle(.white)
-        .frame(width: 28, height: 28)
-        .background(Color.red.gradient, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-      VStack(alignment: .leading, spacing: 1.5) {
-        HStack(spacing: 4) {
-          Text("Kitbag")
-          Text(sw.name)
-        }.font(.callout.weight(.medium))
-        if let e = sw.error {
-          Text(e).font(.caption).foregroundStyle(KitbagUI.danger).lineLimit(2)
-        } else {
-          HStack(spacing: 4) {
-            StatusDot(color: sw.isOn ? KitbagUI.success : .secondary, active: sw.isOn, size: 5.5)
-            Text(sw.isOn ? "Active" : "Off")
-              .font(.caption)
-              .foregroundStyle(sw.isOn ? KitbagUI.success : .secondary)
-          }
-        }
-      }
-      Spacer()
-      Toggle(sw.name, isOn: Binding(get: { sw.isOn }, set: { model.setSwitch(sw, on: $0) }))
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.small)
-    }
-    .padding(.horizontal, 4)
-    .padding(.vertical, 3)
-    .hoverHighlight(cornerRadius: 8)
-  }
-
   private func row(_ app: ManagedApp) -> some View {
     let installed = model.installed.contains(app.id)
     let on = model.running.contains(app.id)
-    return HStack(spacing: 10) {
-      Image(nsImage: model.icon(app, size: 28))
+    return HStack(spacing: 8) {
+      Image(nsImage: model.icon(app, size: 22))
         .resizable()
-        .frame(width: 28, height: 28)
+        .frame(width: 22, height: 22)
         .opacity(installed ? 1 : 0.4)
-      VStack(alignment: .leading, spacing: 1.5) {
-        Text(app.name).font(.callout.weight(.medium))
-        HStack(spacing: 4) {
-          StatusDot(
-            color: on ? KitbagUI.success : .secondary,
-            active: on,
-            size: 5.5
-          )
-          Text(installed ? (on ? "Running" : "Stopped") : "Not installed")
-            .font(.caption)
-            .foregroundStyle(on ? KitbagUI.success : .secondary)
-        }
-      }
-      Spacer()
+      Text(app.name).font(.callout.weight(.medium)).lineLimit(1)
+      StatusDot(color: on ? KitbagUI.success : .secondary.opacity(0.6), active: on, size: 5.5)
+        .help(on ? "Running" : "Stopped")
+      Spacer(minLength: 4)
       if model.busy.contains(app.id) { ProgressView().controlSize(.small) }
       Toggle(app.name, isOn: Binding(get: { on }, set: { model.set(app, on: $0) }))
         .labelsHidden()
         .toggleStyle(.switch)
-        .controlSize(.small)
+        .controlSize(.mini)
         .disabled(!installed || model.busy.contains(app.id))
     }
     .padding(.horizontal, 4)
-    .padding(.vertical, 3)
-    .hoverHighlight(cornerRadius: 8)
+    .padding(.vertical, 2)
+    .hoverHighlight(cornerRadius: 7)
   }
 }
 
@@ -176,11 +124,12 @@ struct AppsSettingsView: View {
     }
   }
 
-  /// The app and its switch on top, its options underneath, so every row lines up the same way.
-  /// Apps that aren't installed are only listed, with no switch or options.
+  /// The app and its switch on top, its options underneath. The switch only decides whether the app is
+  /// listed in Quick Toggle; starting and stopping it is done from that list. Apps that aren't
+  /// installed are shown but can't be switched.
   private func appRow(_ app: ManagedApp) -> some View {
     let installed = model.installed.contains(app.id)
-    let on = model.running.contains(app.id)
+    let shown = installed && !model.hidden.contains(app.id)
     let iconSize: CGFloat = 28
     let spacing: CGFloat = 10
     return VStack(alignment: .leading, spacing: 8) {
@@ -191,21 +140,18 @@ struct AppsSettingsView: View {
           .opacity(installed ? 1 : 0.4)
         VStack(alignment: .leading, spacing: 1) {
           Text(app.name)
-          Text(installed ? (on ? "Running" : "Stopped") : "Not installed")
+          Text(installed ? (shown ? "Shown in Quick Toggle" : "Hidden") : "Not installed")
             .font(.caption)
-            .foregroundStyle(on ? KitbagUI.success : .secondary)
+            .foregroundStyle(.secondary)
         }
         Spacer()
-        if model.busy.contains(app.id) { ProgressView().controlSize(.small) }
-        if installed {
-          Toggle(app.name, isOn: Binding(get: { on }, set: { model.set(app, on: $0) }))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .disabled(model.busy.contains(app.id))
-        }
+        Toggle(app.name, isOn: Binding(get: { shown }, set: { model.setShown(app, $0) }))
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.small)
+          .disabled(!installed)
       }
-      if installed {
+      if installed && shown {
         appOptions(app).padding(.leading, iconSize + spacing)
       }
     }
@@ -214,10 +160,6 @@ struct AppsSettingsView: View {
 
   private func appOptions(_ app: ManagedApp) -> some View {
     HStack(spacing: 16) {
-      Toggle(
-        "Show in Quick Toggle",
-        isOn: Binding(get: { !model.hidden.contains(app.id) }, set: { model.setShown(app, $0) })
-      )
       if app.background {
         Toggle(
           "Keep window hidden",

@@ -409,6 +409,7 @@ private struct ProcessList: View {
           }
           .padding(.trailing, 10)
         }
+        .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
         .scrollIndicators(.visible)
         .frame(height: min(CGFloat(model.sortedGroups.count) * 30 + 8, 224))
       }

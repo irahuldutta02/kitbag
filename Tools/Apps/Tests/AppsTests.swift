@@ -28,74 +28,21 @@ import Testing
     #expect(tool.makeSettingsView() == nil)
   }
 
-  @Test func catalogCategoryAssignments() {
-    let byID = Dictionary(uniqueKeysWithValues: AppsModel.catalog.map { ($0.id, $0.category) })
-    #expect(byID["gdrive"] == .cloudStorage)
-    #expect(byID["pdrive"] == .cloudStorage)
-    #expect(byID["wispr"] == .dictation)
-    #expect(byID["openwhispr"] == .dictation)
-    #expect(byID["finetune"] == .audio)
-
-    #expect(AppCategory.dictation.name == "Dictation")
-    #expect(AppCategory.dictation.symbol == "waveform")
-    #expect(AppCategory.cloudStorage.name == "Cloud Storage")
-    #expect(AppCategory.cloudStorage.symbol == "icloud")
-    #expect(AppCategory.audio.name == "Audio")
-    #expect(AppCategory.audio.symbol == "speaker.wave.2")
-  }
-
-  @Test func groupsDictationSwitchWithDictationAppsAndFallbackForUnknown() {
+  @Test func groupsAppsByCategory() {
     withIsolatedDefaults { defaults in
       let model = AppsModel(defaults: defaults)
-      let dictationSwitch = ToolSwitch(
-        id: "dictation", name: "Dictation", symbol: "mic.fill", category: "dictation",
-        isOn: true, error: nil, set: { _ in })
-      let uncategorizedSwitch = ToolSwitch(
-        id: "custom", name: "Custom", symbol: "wrench", category: nil,
-        isOn: false, error: nil, set: { _ in })
-      let unknownCategorySwitch = ToolSwitch(
-        id: "other", name: "Other", symbol: "star", category: "nonexistent",
-        isOn: false, error: nil, set: { _ in })
-
-      let groups = model.grouped(
-        apps: AppsModel.catalog,
-        switches: [dictationSwitch, uncategorizedSwitch, unknownCategorySwitch]
-      )
-
-      #expect(groups.map(\.id) == ["dictation", "cloudStorage", "audio", "kitbag-tools"])
-
-      let dictationGroup = groups[0]
-      #expect(dictationGroup.category == .dictation)
-      #expect(dictationGroup.switches.map(\.id) == ["dictation"])
-      #expect(dictationGroup.apps.map(\.id) == ["wispr", "openwhispr"])
-
-      let cloudGroup = groups[1]
-      #expect(cloudGroup.category == .cloudStorage)
-      #expect(cloudGroup.switches.isEmpty)
-      #expect(cloudGroup.apps.map(\.id) == ["gdrive", "pdrive"])
-
-      let audioGroup = groups[2]
-      #expect(audioGroup.category == .audio)
-      #expect(audioGroup.switches.isEmpty)
-      #expect(audioGroup.apps.map(\.id) == ["finetune"])
-
-      let fallbackGroup = groups[3]
-      #expect(fallbackGroup.category == nil)
-      #expect(fallbackGroup.switches.map(\.id) == ["custom", "other"])
-      #expect(fallbackGroup.apps.isEmpty)
+      let groups = model.grouped(apps: AppsModel.catalog)
+      #expect(groups.map(\.id) == ["dictation", "cloudStorage", "audio"])
+      #expect(groups[0].apps.map(\.id) == ["wispr", "openwhispr"])
+      #expect(groups[1].apps.map(\.id) == ["gdrive", "pdrive"])
+      #expect(groups[2].apps.map(\.id) == ["finetune"])
     }
   }
 
   @Test func groupingOmitsEmptyCategories() {
     withIsolatedDefaults { defaults in
       let model = AppsModel(defaults: defaults)
-      let dictationSwitch = ToolSwitch(
-        id: "dictation", name: "Dictation", symbol: "mic.fill", category: "dictation",
-        isOn: false, error: nil, set: { _ in })
-
-      let groups = model.grouped(apps: [], switches: [dictationSwitch])
-      #expect(groups.map(\.id) == ["dictation"])
-      #expect(model.grouped(apps: [], switches: []).isEmpty)
+      #expect(model.grouped(apps: []).isEmpty)
     }
   }
 

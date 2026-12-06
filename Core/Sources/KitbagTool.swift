@@ -25,6 +25,8 @@ public protocol KitbagTool: AnyObject {
   func switchedOnByUser()
   /// For tools whose descriptor sets `ownsWindow`: show (or bring forward) that window.
   func openWindow()
+  /// What this tool adds to a Kitbag backup, beyond its settings.
+  var backupSections: [BackupSection] { get }
 }
 
 /// A tool's on/off switch, offered to the Apps tab so it can sit next to the other apps.
@@ -108,6 +110,7 @@ extension KitbagTool {
   public func receiveToolSwitches(_ switches: [ToolSwitch]) {}
   public func switchedOnByUser() {}
   public func openWindow() {}
+  public var backupSections: [BackupSection] { [] }
   public func menuVisibilityChanged(_ visible: Bool) {}
   public func makeSettingsView() -> AnyView? { nil }
 }
@@ -176,6 +179,12 @@ extension Notification.Name {
   /// Posted to open a tool's view as a popup window with a pin option (`object: toolID` String).
   public static let kitbagOpenPopup = Notification.Name("kitbag.openPopup")
   public static let kitbagOpenSettings = Notification.Name("kitbag.openSettings")
+  /// Posted to open an app's history window (`object: toolID` String); only Dictation has one.
+  /// Posted by a tool whose window was closed, to switch the tool off (`object: toolID` String).
+  public static let kitbagStopTool = Notification.Name("kitbag.stopTool")
+  /// Posted with the tool id after the person switches a tool on.
+  public static let kitbagToolStarted = Notification.Name("kitbag.toolStarted")
+  public static let kitbagOpenHistory = Notification.Name("kitbag.openHistory")
 }
 
 /// The tool's icon: its custom glyph if it has one, otherwise its SF Symbol. Every icon is fitted

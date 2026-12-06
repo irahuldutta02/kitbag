@@ -124,6 +124,18 @@ public final class VideoPlayerModel: ObservableObject {
     if let server, server.isRunning, server.currentPort > 0 {
       return server.currentPort
     }
+    // A second caller (switch-on plus open-in-browser) joins the start in progress; starting twice
+    // would stop the first listener.
+    if let pending = startTask { return await pending.value }
+    let task = Task { await startServer(keepAlive: keepAlive) }
+    startTask = task
+    defer { startTask = nil }
+    return await task.value
+  }
+
+  private var startTask: Task<UInt16?, Never>?
+
+  private func startServer(keepAlive: Bool) async -> UInt16? {
     guard let server else { return nil }
     isStarting = true
     errorMessage = nil

@@ -52,6 +52,7 @@ struct ScriptRunnerView: View {
         }
         .padding(.horizontal, 8)
       }
+      .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
 
       Divider()
       HStack(spacing: 6) {

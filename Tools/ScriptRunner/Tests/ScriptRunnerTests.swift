@@ -122,7 +122,7 @@ import Testing
   }
 
   private func output(_ s: RunSession) -> String {
-    String(decoding: s.terminal.getTerminal().getBufferAsData(), as: UTF8.self)
+    s.terminal.text
   }
 
   private func wait(_ what: () -> Bool) async -> Bool {
@@ -235,11 +235,11 @@ import Testing
     }
     let first = show()
     s.terminal.feed(text: "File name [video.mp4]: \r\n")
-    let columns = s.terminal.getTerminal().cols
+    let columns = s.terminal.cols
     let second = show()
     first.setFrameSize(.zero)
     #expect(s.terminal.superview === second)
-    #expect(s.terminal.getTerminal().cols == columns)
+    #expect(s.terminal.cols == columns)
     #expect(output(s).contains("File name [video.mp4]:"))
   }
 

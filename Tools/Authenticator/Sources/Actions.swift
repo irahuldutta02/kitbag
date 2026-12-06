@@ -38,7 +38,7 @@ enum Dialogs {
   }
 }
 
-/// Everything you can start from a button or a menu: add, scan, back up, restore.
+/// Everything you can start from a button or a menu: add, scan, import.
 extension AuthenticatorModel {
   func addManually() {
     NotificationCenter.default.post(name: .kitbagCloseMenu, object: nil)
@@ -52,13 +52,6 @@ extension AuthenticatorModel {
       "You will no longer see codes for this account here. Make sure you can still sign in to it another way, or that you have a backup, before removing it.",
       second: "Remove", destructive: true)
     { delete(e.id) }
-  }
-
-  func confirmRemoveAll() {
-    if Dialogs.show(
-      "Remove all \(entries.count) accounts?",
-      "This can't be undone. Back up first if you may need them again.", second: "Remove All", destructive: true)
-    { removeAll() }
   }
 
   // MARK: Scanning
@@ -155,57 +148,5 @@ extension AuthenticatorModel {
     if Dialogs.show("No QR code found", text, second: permission ? "Open Settings" : nil) {
       Dialogs.openScreenRecordingSettings()
     }
-  }
-
-  // MARK: Backup and restore
-
-  func backUp() {
-    guard !entries.isEmpty else {
-      Dialogs.show("Nothing to back up", "Add an account first.")
-      return
-    }
-    let f = DateFormatter()
-    f.dateFormat = "yyyy-MM-dd"
-    let p = NSSavePanel()
-    p.title = "Back up your accounts"
-    p.message = "The file contains your secrets in plain text. Keep it somewhere private."
-    p.nameFieldStringValue = "Kitbag Authenticator Backup \(f.string(from: Date())).json"
-    p.allowedContentTypes = [.json]
-    p.canCreateDirectories = true
-    p.followActiveSpace()
-    NSApp.activate(ignoringOtherApps: true)
-    guard p.runModal() == .OK, let url = p.url else { return }
-    do {
-      try exportBackup().write(to: url, options: .atomic)
-      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)  // only you
-      markBackedUp()
-      NSWorkspace.shared.activateFileViewerSelecting([url])
-    } catch {
-      Dialogs.show("Couldn't save the backup", error.localizedDescription)
-    }
-  }
-
-  func restoreBackup() {
-    let p = NSOpenPanel()
-    p.title = "Restore accounts from a backup"
-    p.message = "Accounts you already have are kept as they are; only new ones are added."
-    p.allowedContentTypes = [.json, .plainText]
-    p.canChooseDirectories = false
-    p.followActiveSpace()
-    NSApp.activate(ignoringOtherApps: true)
-    guard p.runModal() == .OK, let url = p.url else { return }
-    guard let data = try? Data(contentsOf: url) else {
-      Dialogs.show("Couldn't read the file", "Check that you can open it, then try again.")
-      return
-    }
-    let r = restore(from: data)
-    if !r.recognized {
-      Dialogs.show("That isn't a backup", "Choose a JSON backup made by Kitbag, or a text file of otpauth:// links.")
-      return
-    }
-    var text = "Restored \(r.added) account\(r.added == 1 ? "" : "s")."
-    if r.skipped > 0 { text += " \(r.skipped) were already here." }
-    if r.invalid > 0 { text += " \(r.invalid) couldn't be used because their secret was missing or invalid." }
-    Dialogs.show(r.added > 0 ? "Backup restored" : "Nothing new to restore", text)
   }
 }

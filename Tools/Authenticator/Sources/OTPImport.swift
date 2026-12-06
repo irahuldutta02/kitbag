@@ -25,7 +25,11 @@ enum OTPImport {
     default: return nil  // counter-based (HOTP) codes aren't supported
     }
     var q: [String: String] = [:]
-    for item in c.queryItems ?? [] { q[item.name.lowercased()] = item.value ?? "" }
+    for item in c.percentEncodedQueryItems ?? [] {
+      // In a query, `+` is a space; `%2B` is a real plus.
+      let raw = (item.value ?? "").replacingOccurrences(of: "+", with: " ")
+      q[item.name.lowercased()] = raw.removingPercentEncoding ?? raw
+    }
     guard let rawSecret = q["secret"], Base32.decode(rawSecret) != nil else { return nil }
 
     var label = c.path
@@ -45,8 +49,8 @@ enum OTPImport {
     var e = AuthEntry()
     e.kind = kind
     e.secret = Base32.normalize(rawSecret)
-    e.issuer = issuer
-    e.title = label.isEmpty ? issuer : label
+    e.issuer = LabelText.clean(issuer)
+    e.title = LabelText.clean(label.isEmpty ? issuer : label)
     if e.title.isEmpty { e.title = "Account" }
     if kind == .steam {
       e.digits = 5

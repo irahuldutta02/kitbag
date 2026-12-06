@@ -73,6 +73,8 @@ public struct DiagnosticsPage: View {
         recording: diag.isRecording, hint: "Memory footprint, as Activity Monitor counts it.")
     }
 
+    Section("Network") { NetworkPanel(recording: diag.isRecording) }
+
     Section("Log file") {
       if let path = diag.currentLogPath {
         LabeledContent("File") {
@@ -203,6 +205,80 @@ private struct MetricChart: View {
     HStack(spacing: 5) {
       Capsule().fill(color).frame(width: 14, height: 3)
       Text(text).font(.caption).foregroundStyle(.secondary)
+    }
+  }
+}
+
+/// Everything Kitbag and its helper programs are connected to, plus the requests Kitbag made itself.
+private struct NetworkPanel: View {
+  @ObservedObject private var net = NetworkMonitor.shared
+  let recording: Bool
+
+  private static let clock: DateFormatter = {
+    let f = DateFormatter(); f.dateStyle = .none; f.timeStyle = .medium; return f
+  }()
+
+  private func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .binary) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(
+        "Every connection Kitbag and the programs it started have open, and each request Kitbag makes on its own (update checks, speed tests). Connections to this Mac itself are marked local."
+      )
+      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+      if net.connections.isEmpty && net.requests.isEmpty {
+        Text(recording ? "No network activity so far…" : "Start recording to see network activity.")
+          .font(.callout).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
+      } else {
+        HStack(spacing: 18) {
+          stat("Open now", "\(net.connections.filter { $0.remote != "-" }.count)")
+          stat("Servers seen", "\(net.everSeen.count)")
+          stat("Received", size(net.totalIn))
+          stat("Sent", size(net.totalOut))
+          Spacer(minLength: 0)
+        }
+        if !net.connections.isEmpty {
+          Text("Connections").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          ForEach(net.connections) { c in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text(c.proto).font(.caption2.monospaced()).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(c.remote == "-" ? "Listening on \(c.local)" : c.remote)
+                  .font(.callout.monospaced()).textSelection(.enabled).lineLimit(1)
+                Text("\(c.process) · \(c.state)\(c.isLocal ? " · local" : "")")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+              Spacer(minLength: 4)
+              if c.bytesIn + c.bytesOut > 0 {
+                Text("↓\(size(c.bytesIn)) ↑\(size(c.bytesOut))")
+                  .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+        if !net.requests.isEmpty {
+          Text("Requests Kitbag made").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.top, 4)
+          ForEach(net.requests.suffix(30).reversed()) { r in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text(Self.clock.string(from: r.time)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              Text(r.purpose).font(.callout.weight(.medium))
+              Text(r.url).font(.caption.monospaced()).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+          }
+        }
+      }
+    }
+    .padding(.vertical, 4)
+  }
+
+  private func stat(_ title: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      Text(value).font(.title3.weight(.semibold)).monospacedDigit()
     }
   }
 }

@@ -135,6 +135,7 @@ public struct TerminalView: View {
           .padding(10)
           Color.clear.frame(height: 1).id("end")
         }
+        .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
         .background(
           Color.black.opacity(scheme == .dark ? 0.55 : 0.82),
           in: RoundedRectangle(cornerRadius: 10, style: .continuous)

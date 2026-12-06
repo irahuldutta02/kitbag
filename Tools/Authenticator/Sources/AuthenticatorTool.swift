@@ -22,6 +22,26 @@ public final class AuthenticatorTool: KitbagTool {
     model = nil
   }
 
+  /// Accounts go into the app-wide backup. Left out while still locked (a backup that runs by itself
+  /// must not trigger a Keychain password prompt); a backup you start yourself may unlock them.
+  public var backupSections: [BackupSection] {
+    guard let model else { return [] }
+    return [
+      BackupSection(
+        id: "authenticator", title: "Authenticator accounts",
+        export: { interactive in
+          if model.locked && interactive { model.unlock(interactive: true) }
+          return model.locked || model.entries.isEmpty ? nil : try model.exportBackup()
+        },
+        restore: { data in
+          if model.locked { model.unlock(interactive: true) }
+          let r = model.restore(from: data)
+          guard r.recognized else { throw BackupError.notABackup }
+          return "added \(r.added), \(r.skipped) already here"
+        })
+    ]
+  }
+
   public func makeMenuView() -> AnyView {
     guard let model else { return AnyView(EmptyView()) }
     return AnyView(AuthenticatorView(model: model))

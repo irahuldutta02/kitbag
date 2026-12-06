@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import KitbagCore
 import SwiftUI
 
-/// Use-case grouping for companion apps and Kitbag tools shown in the Apps tab.
+/// Use-case grouping for companion apps shown in the Apps tab.
 enum AppCategory: String, CaseIterable, Identifiable {
   case dictation
   case cloudStorage
@@ -39,13 +39,12 @@ enum AppCategory: String, CaseIterable, Identifiable {
   }
 }
 
-/// A non-empty group of switches and companion apps rendered together in a category card.
+/// A non-empty group of companion apps rendered together in a category card.
 struct AppCategoryGroup: Identifiable {
   let id: String
   let title: LocalizedStringKey
   let symbol: String
   let category: AppCategory?
-  let switches: [ToolSwitch]
   let apps: [ManagedApp]
 }
 
@@ -82,8 +81,6 @@ final class AppsModel: ObservableObject {
   @Published private(set) var busy: Set<String> = []
   @Published private(set) var installed: Set<String> = []
   @Published var notice: String?
-  /// Kitbag's own tools that can be switched here too (for example Dictation).
-  @Published var toolSwitches: [ToolSwitch] = []
   /// Apps the user chose not to show in the Apps tab.
   @Published private(set) var hidden: Set<String>
   /// Background apps the user wants to see the window of (turns the keep-out-of-the-way off).
@@ -100,41 +97,24 @@ final class AppsModel: ObservableObject {
   /// Only apps that are installed and not hidden; anything missing is listed in Settings instead.
   var visible: [ManagedApp] { Self.catalog.filter { installed.contains($0.id) && !hidden.contains($0.id) } }
 
-  /// Groups visible apps and tool switches by use-case category, omitting empty categories.
-  /// Any `ToolSwitch` whose `category` is nil or unrecognized lands in a fallback "Kitbag Tools" group.
-  func grouped(apps: [ManagedApp]? = nil, switches: [ToolSwitch]? = nil) -> [AppCategoryGroup] {
+  /// Groups visible apps by use-case category, omitting empty categories.
+  func grouped(apps: [ManagedApp]? = nil) -> [AppCategoryGroup] {
     let activeApps = apps ?? visible
-    let activeSwitches = switches ?? toolSwitches
-    var groups: [AppCategoryGroup] = []
-    for cat in AppCategory.allCases {
-      let catSwitches = activeSwitches.filter {
-        $0.category.flatMap(AppCategory.init(rawValue:)) == cat
-      }
+    return AppCategory.allCases.compactMap { cat in
       let catApps = activeApps.filter { $0.category == cat }
-      if !catSwitches.isEmpty || !catApps.isEmpty {
-        groups.append(
-          AppCategoryGroup(
-            id: cat.id, title: cat.title, symbol: cat.symbol,
-            category: cat, switches: catSwitches, apps: catApps))
-      }
+      return catApps.isEmpty
+        ? nil : AppCategoryGroup(id: cat.id, title: cat.title, symbol: cat.symbol, category: cat, apps: catApps)
     }
-    let fallbackSwitches = activeSwitches.filter {
-      $0.category.flatMap(AppCategory.init(rawValue:)) == nil
-    }
-    if !fallbackSwitches.isEmpty {
-      groups.append(
-        AppCategoryGroup(
-          id: "kitbag-tools", title: "Kitbag Tools", symbol: "square.grid.2x2",
-          category: nil, switches: fallbackSwitches, apps: []))
-    }
-    return groups
   }
 
   var groupedVisible: [AppCategoryGroup] { grouped() }
 
+  /// Shows or hides the app in the Quick Toggle list. Hiding a running app also quits it; showing it
+  /// again only puts it back in the list and never starts it.
   func setShown(_ app: ManagedApp, _ on: Bool) {
     if on { hidden.remove(app.id) } else { hidden.insert(app.id) }
     defaults.set(Array(hidden), forKey: "kitbag.apps.hidden")
+    if !on && running.contains(app.id) { set(app, on: false) }
   }
 
   func setWindowAllowed(_ app: ManagedApp, _ on: Bool) {
@@ -305,20 +285,7 @@ final class AppsModel: ObservableObject {
     return i
   }
 
-  /// Switches one of Kitbag's own tools. In an exclusive category (dictation) the other tools and apps go off.
-  func setSwitch(_ sw: ToolSwitch, on: Bool) {
-    if on, let cat = sw.category.flatMap(AppCategory.init(rawValue:)), cat.isExclusive {
-      turnOffOthers(in: cat, except: sw.id)
-    }
-    sw.set(on)
-  }
-
   private func turnOffOthers(in cat: AppCategory, except id: String) {
-    for other in toolSwitches where other.id != id && other.isOn
-      && other.category.flatMap(AppCategory.init(rawValue:)) == cat
-    {
-      other.set(false)
-    }
     for app in Self.catalog where app.id != id && app.category == cat && running.contains(app.id) {
       set(app, on: false)
     }
@@ -326,7 +293,11 @@ final class AppsModel: ObservableObject {
 
   /// Starts or quits the app without taking focus from what you're doing.
   func set(_ app: ManagedApp, on: Bool) {
-    if on && app.category.isExclusive { turnOffOthers(in: app.category, except: app.id) }
+    if on && app.category.isExclusive {
+      turnOffOthers(in: app.category, except: app.id)
+      // Kitbag's own Dictation is a dictation service too: only one may be on.
+      if app.category == .dictation { NotificationCenter.default.post(name: .kitbagStopTool, object: "dictation") }
+    }
     guard !busy.contains(app.id) else { return }
     busy.insert(app.id)
     notice = nil

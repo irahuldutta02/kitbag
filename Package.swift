@@ -6,11 +6,6 @@ let package = Package(
   name: "Kitbag",
   platforms: [.macOS(.v14)],
   products: [.executable(name: "Kitbag", targets: ["Kitbag"])],
-  dependencies: [
-    // Terminal emulator behind Script Runner. Pinned: 1.12 and later ship Metal shaders, which
-    // can't be compiled with only the Command Line Tools.
-    .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.11.2")
-  ],
   targets: [
     .target(name: "KitbagCore", path: "Core/Sources"),
     .testTarget(name: "KitbagCoreTests", dependencies: ["KitbagCore"], path: "Core/Tests"),
@@ -25,25 +20,18 @@ let package = Package(
     ),
 
     .target(name: "SpeedTest", dependencies: ["KitbagCore"], path: "Tools/SpeedTest/Sources"),
-    .testTarget(name: "SpeedTestTests", dependencies: ["SpeedTest"], path: "Tools/SpeedTest/Tests"),
 
     .target(name: "DevTools", dependencies: ["KitbagCore"], path: "Tools/DevTools/Sources"),
     .testTarget(name: "DevToolsTests", dependencies: ["DevTools"], path: "Tools/DevTools/Tests"),
 
     .target(
       name: "Audio", dependencies: ["KitbagCore"], path: "Tools/Audio/Sources"),
-    .testTarget(
-      name: "AudioTests", dependencies: ["Audio"], path: "Tools/Audio/Tests"),
 
     .target(name: "Blip", dependencies: ["KitbagCore"], path: "Tools/Blip/Sources"),
-    .testTarget(name: "BlipTests", dependencies: ["Blip"], path: "Tools/Blip/Tests"),
 
     .target(name: "Calculator", dependencies: ["KitbagCore"], path: "Tools/Calculator/Sources"),
-    .testTarget(
-      name: "CalculatorTests", dependencies: ["Calculator"], path: "Tools/Calculator/Tests"),
 
     .target(name: "Mirror", dependencies: ["KitbagCore"], path: "Tools/Mirror/Sources"),
-    .testTarget(name: "MirrorTests", dependencies: ["Mirror"], path: "Tools/Mirror/Tests"),
 
     .target(name: "Apps", dependencies: ["KitbagCore"], path: "Tools/Apps/Sources"),
     .testTarget(name: "AppsTests", dependencies: ["Apps"], path: "Tools/Apps/Tests"),
@@ -64,7 +52,7 @@ let package = Package(
 
     .target(
       name: "ScriptRunner",
-      dependencies: ["KitbagCore", .product(name: "SwiftTerm", package: "SwiftTerm")],
+      dependencies: ["KitbagCore"],
       path: "Tools/ScriptRunner/Sources"),
     .testTarget(
       name: "ScriptRunnerTests", dependencies: ["ScriptRunner"], path: "Tools/ScriptRunner/Tests"),

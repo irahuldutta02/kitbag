@@ -86,6 +86,7 @@ struct ClipboardView: View {
             ForEach(items) { item in row(item) }
           }
         }
+        .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
         .frame(height: min(Self.height(items), 300))
       }
 

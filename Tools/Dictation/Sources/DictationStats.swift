@@ -13,7 +13,7 @@ struct DictationSession: Codable, Identifiable {
   var outputTokens: Int
   /// Cost reported by Claude Code (what the same call would cost on the API).
   var cost: Double
-  /// What was pasted. Kept only for the latest 50 dictations (see `DictationStats.historyLimit`).
+  /// What was pasted. Kept only for the latest dictations (see `DictationStats.historyLimit`).
   var text: String?
 }
 
@@ -64,7 +64,13 @@ final class DictationStats: ObservableObject {
     }
   }
 
-  static let historyLimit = 50
+  static let defaultHistoryLimit = 50
+  static let historyLimitKey = "dictation.historyLimit"
+
+  /// How many dictations keep their text; 0 keeps none. Set in Dictation settings.
+  static var historyLimit: Int {
+    UserDefaults.standard.object(forKey: historyLimitKey) as? Int ?? defaultHistoryLimit
+  }
 
   /// The latest dictations that still have their text, newest first.
   var history: [DictationSession] {
@@ -73,12 +79,48 @@ final class DictationStats: ObservableObject {
 
   func add(_ s: DictationSession) {
     sessions.append(s)
-    // Only the latest 50 keep their text; older entries keep just their numbers.
+    applyLimit()
+    save()
+  }
+
+  /// Only the latest dictations keep their text; older entries keep just their numbers.
+  func applyLimit() {
     var kept = 0
     for i in sessions.indices.reversed() where sessions[i].text != nil {
       kept += 1
       if kept > Self.historyLimit { sessions[i].text = nil }
     }
+  }
+
+  /// Settings changed the limit: drop the text that no longer fits.
+  func limitChanged() {
+    applyLimit()
+    save()
+  }
+
+  /// Everything as JSON, for the app-wide backup.
+  func exportData() throws -> Data {
+    let enc = JSONEncoder()
+    enc.dateEncodingStrategy = .iso8601
+    return try enc.encode(sessions)
+  }
+
+  /// Adds the dictations from a backup that aren't here yet. Returns how many were new.
+  func merge(_ data: Data) throws -> Int {
+    let dec = JSONDecoder()
+    dec.dateDecodingStrategy = .iso8601
+    let incoming = try dec.decode([DictationSession].self, from: data)
+    let have = Set(sessions.map(\.id))
+    let fresh = incoming.filter { !have.contains($0.id) }
+    sessions = (sessions + fresh).sorted { $0.date < $1.date }
+    applyLimit()
+    save()
+    return fresh.count
+  }
+
+  /// Forgets what was said but keeps the totals on the dashboard.
+  func clearHistory() {
+    for i in sessions.indices { sessions[i].text = nil }
     save()
   }
 

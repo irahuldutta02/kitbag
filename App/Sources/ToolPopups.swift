@@ -31,7 +31,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     hostView.sizingOptions = []
     let panel = PopupPanel(
       contentRect: NSRect(origin: .zero, size: size),
-      styleMask: [.titled, .closable, .fullSizeContentView],
+      styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
       backing: .buffered, defer: false)
     panel.toolID = id
     panel.pin = pin
@@ -53,7 +53,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     panel.isReleasedWhenClosed = false
     panel.hidesOnDeactivate = false
     panel.isMovableByWindowBackground = true
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     panel.isFloatingPanel = true
     panel.delegate = self
     panel.observePin()
@@ -65,7 +65,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
         NSPoint(x: v.maxX - panel.frame.width - 24 - 30 * n, y: v.maxY - 16 - 30 * n))
     }
     panels[id] = panel
-    NSApp.activate(ignoringOtherApps: true)
+    // Not activating Kitbag keeps you in the current Space, even a full-screen one.
     panel.makeKeyAndOrderFront(nil)
   }
 
@@ -149,12 +149,9 @@ private struct PopupChrome: View {
 final class PopupPanel: NSPanel {
   var toolID: String?
   var pin: PinState?
-  private var sub: AnyCancellable?
 
   override var canBecomeKey: Bool { true }
 
-  @MainActor func observePin() {
-    guard let pin else { return }
-    sub = pin.$pinned.sink { [weak self] on in self?.level = on ? .floating : .normal }
-  }
+  /// Always above full-screen apps; pinning only decides whether it closes when you click elsewhere.
+  @MainActor func observePin() { level = .floating }
 }

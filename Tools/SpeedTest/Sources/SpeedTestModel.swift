@@ -1,3 +1,4 @@
+import KitbagCore
 import Foundation
 
 @MainActor
@@ -55,6 +56,7 @@ final class SpeedTestModel: ObservableObject {
     live = 0
     var req = URLRequest(url: URL(string: Self.downURL + "50000000")!)
     req.cachePolicy = .reloadIgnoringLocalCacheData
+    NetworkMonitor.note("Speed test download", req.url?.absoluteString ?? "")
     let down = await SpeedProbe { [weak self] v in Task { @MainActor in self?.live = v } }
       .run(request: req, body: nil, timeout: Self.phaseSeconds)
     guard let d = down else { return Task.isCancelled ? () : fail() }
@@ -65,6 +67,7 @@ final class SpeedTestModel: ObservableObject {
     live = 0
     var up = URLRequest(url: URL(string: Self.upURL)!)
     up.httpMethod = "POST"
+    NetworkMonitor.note("Speed test upload", up.url?.absoluteString ?? "")
     let body = Data(count: 25_000_000)  // released when this function returns
     let u = await SpeedProbe { [weak self] v in Task { @MainActor in self?.live = v } }
       .run(request: up, body: body, timeout: Self.phaseSeconds)
@@ -81,6 +84,7 @@ final class SpeedTestModel: ObservableObject {
     let session = URLSession(configuration: .ephemeral)
     defer { session.invalidateAndCancel() }
     guard let url = URL(string: downURL + "0") else { return nil }
+    NetworkMonitor.note("Speed test latency", url.absoluteString)
     var times: [Double] = []
     for i in 0..<4 {
       if Task.isCancelled { return nil }

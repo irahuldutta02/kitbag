@@ -27,6 +27,7 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         job.session = session
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
+        NetworkMonitor.note("Update download", url.absoluteString)
         request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")  // a generic name; nothing about you
         session.downloadTask(with: request).resume()
       }

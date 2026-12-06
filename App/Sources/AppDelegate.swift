@@ -1,4 +1,6 @@
 import AppKit
+import Apps
+import Dictation
 import KitbagCore
 import SwiftUI
 
@@ -27,12 +29,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private var isMenuShown: Bool { popover.isShown || (floatingPanel?.isVisible ?? false) }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    DictationRivals.install()
     Diagnostics.shared.contextProvider = { [weak self] in
       guard let self else { return [] }
       let on = self.manager.enabledTools.map(\.descriptor.id).sorted().joined(separator: ", ")
       return ["tools enabled: \(on.isEmpty ? "none" : on)"]
     }
     manager.bootstrap()
+    LauncherLayout.shared.onHide = { [weak self] id in self?.manager.setEnabled(id, false) }
+    BackupCenter.shared.sectionsProvider = { [weak self] in self?.manager.backupSections ?? [] }
+    BackupCenter.shared.schedule()
+    showWelcomeOnFirstLaunch()
     EditShortcuts.install()
     Updater.shared.start()
     // After a drop (or a drag that left), show every tab again, staying on the shelf.
@@ -81,6 +88,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         self.popups.open(id)
       }
     }
+    NotificationCenter.default.addObserver(forName: .kitbagStopTool, object: nil, queue: .main) {
+      [weak self] note in
+      let id = note.object as? String
+      MainActor.assumeIsolated {
+        guard let id else { return }
+        self?.manager.setEnabled(id, false)
+      }
+    }
+    NotificationCenter.default.addObserver(forName: .kitbagOpenHistory, object: nil, queue: .main) {
+      [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.closeMenu()
+        DictationHistory.show()
+      }
+    }
     NotificationCenter.default.addObserver(
       forName: .kitbagOpenSettings, object: nil, queue: .main
     ) { [weak self] note in
@@ -120,7 +142,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   }
 
   @objc private func toggle() {
-    isMenuShown ? closeMenu() : show()
+    if isMenuShown { return closeMenu() }
+    // A popover can't open over a full-screen app, so use the floating panel there.
+    frontAppIsFullScreen() ? showFloatingPanel() : show()
+  }
+
+  /// True when the app in front has a window covering a whole screen (full screen mode).
+  private func frontAppIsFullScreen() -> Bool {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+    else { return false }
+    let screens = NSScreen.screens.map(\.frame)
+    return info.contains { w in
+      guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+        let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+        let width = b["Width"], let height = b["Height"]
+      else { return false }
+      return screens.contains { abs($0.width - width) < 2 && abs($0.height - height) < 2 }
+    }
   }
 
   private func closeMenu() {
@@ -318,6 +357,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       sizeObservation = nil
     }
     popover.contentViewController = nil
+  }
+
+  /// A new install opens the Welcome page once. It stays in the sidebar afterwards.
+  private func showWelcomeOnFirstLaunch() {
+    let key = "kitbag.welcomeShown"
+    guard !UserDefaults.standard.bool(forKey: key) else { return }
+    UserDefaults.standard.set(true, forKey: key)
+    DispatchQueue.main.async { [weak self] in self?.openSettings(page: "welcome") }
   }
 
   // MARK: Settings window (created on demand, released on close)

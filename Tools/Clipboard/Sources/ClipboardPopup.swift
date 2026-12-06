@@ -287,6 +287,7 @@ private struct PopupView: View {
             }
             .padding(6)
           }
+          .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
           .onChange(of: state.selection) { _, new in
             if items.indices.contains(new) { proxy.scrollTo(items[new].id) }
           }

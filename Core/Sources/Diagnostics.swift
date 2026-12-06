@@ -53,6 +53,7 @@ public final class Diagnostics: ObservableObject {
       DispatchQueue.main.async { self?.append(sample) }
     }
     currentLogPath = recorder.start(header: contextProvider?() ?? [])?.path
+    NetworkMonitor.shared.start()
     refreshSize()
   }
 
@@ -62,6 +63,7 @@ public final class Diagnostics: ObservableObject {
     stoppedAt = Date()
     DiagnosticsRecorder.active.set(false)
     recorder.onSample = nil
+    NetworkMonitor.shared.stop()
     recorder.stop()
     refreshSize()
   }

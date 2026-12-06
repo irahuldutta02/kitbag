@@ -18,10 +18,14 @@ public final class ScriptRunnerTool: KitbagTool {
   public func start() throws {
     let m = ScriptRunnerModel()
     model = m
-    controller = ScriptWindowController(model: m)
+    let c = ScriptWindowController(model: m)
+    // Closing the window closes Script Runner itself: its scripts stop and the app switches off.
+    c.onClosedByUser = { NotificationCenter.default.post(name: .kitbagStopTool, object: "scriptrunner") }
+    controller = c
   }
 
   public func stop() {
+    controller?.onClosedByUser = nil
     controller?.close()
     model?.shutDown()
     controller = nil

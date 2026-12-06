@@ -12,6 +12,7 @@ struct SettingsView: View {
   @ObservedObject var manager: ToolManager
   @ObservedObject var nav: SettingsNav
   @ObservedObject private var terminal = TerminalModel.shared
+  @ObservedObject private var layout = LauncherLayout.shared
 
   /// Tools that can be shown: standalone ones, plus integrations that are installed or installable.
   private var tools: [ToolDescriptor] {
@@ -20,24 +21,20 @@ struct SettingsView: View {
     }
   }
 
-  /// Kitbag's small apps: one sidebar group. Calculator and Mirror live on the Apps page itself.
-  private static let appsIDs = ["launcher", "dictation", "videoplayer", "scriptrunner"]
-  private static let includedInApps = ["calculator", "mirror"]
+  /// Kitbag's small apps all live under the one Apps row; their pages open from the Apps page.
+  private static let appsIDs = ["launcher"]
+  private static var appPageIDs: Set<String> { LauncherLayout.appIDs }
   private static let includedInDevTools = ["portmanager"]
-  private static let productivityIDs = ["fileshelf", "clipboard", "authenticator"]
 
   private var appsTools: [ToolDescriptor] {
     Self.appsIDs.compactMap { id in tools.first { $0.id == id } }
   }
 
-  private var productivityTools: [ToolDescriptor] {
-    tools.filter { Self.productivityIDs.contains($0.id) }
-  }
-
-  private var systemTools: [ToolDescriptor] {
+  /// Every tool except the Apps row and the apps inside it, in one flat list.
+  private var toolRows: [ToolDescriptor] {
     tools.filter {
-      !Self.productivityIDs.contains($0.id) && !Self.appsIDs.contains($0.id)
-        && !Self.includedInApps.contains($0.id) && !Self.includedInDevTools.contains($0.id)
+      !Self.appsIDs.contains($0.id) && !Self.appPageIDs.contains($0.id)
+        && !Self.includedInDevTools.contains($0.id)
     }
   }
 
@@ -96,21 +93,12 @@ struct SettingsView: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
-          sidebarHeader("Productivity")
-          ForEach(productivityTools) { d in
+          ForEach(toolRows) { d in
             toolRow(d)
           }
-
-          sidebarHeader("Apps")
-            .padding(.top, 10)
+          // The small apps sit below the tools, as one row; their pages open from it.
           ForEach(appsTools) { d in
-            toolRow(d)
-          }
-
-          sidebarHeader("System & Dev")
-            .padding(.top, 10)
-          ForEach(systemTools) { d in
-            toolRow(d)
+            toolRow(d, alsoSelectedOn: Self.appPageIDs)
           }
         }
       }
@@ -122,6 +110,10 @@ struct SettingsView: View {
         Image(systemName: "gearshape.fill")
           .font(.system(size: 12.5, weight: .medium))
       }
+      row(id: "welcome", title: Text("Welcome & Permissions"), tint: .blue, enabledDot: nil) {
+        Image(systemName: "hand.raised.fill")
+          .font(.system(size: 11.5, weight: .semibold))
+      }
       row(id: "diagnostics", title: Text("Diagnostics"), tint: .orange, enabledDot: nil) {
         Image(systemName: "waveform.path.ecg")
           .font(.system(size: 11.5, weight: .semibold))
@@ -132,15 +124,12 @@ struct SettingsView: View {
     .glass(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
   }
 
-  private func sidebarHeader(_ title: LocalizedStringKey) -> some View {
-    SectionEyebrow(title)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 5)
-  }
-
-  private func toolRow(_ d: ToolDescriptor) -> some View {
+  private func toolRow(_ d: ToolDescriptor, alsoSelectedOn: Set<String> = []) -> some View {
     let active = manager.isAvailable(d) && manager.isEnabled(d.id)
-    return row(id: d.id, title: Text(d.name), tint: Look.tint(d.id), enabledDot: active) {
+    return row(
+      id: d.id, title: Text(d.name), tint: Look.tint(d.id), enabledDot: active,
+      alsoSelectedOn: alsoSelectedOn
+    ) {
       ToolIcon(d).scaleEffect(0.86)
     }
   }
@@ -150,9 +139,10 @@ struct SettingsView: View {
     title: Text,
     tint: Color,
     enabledDot: Bool?,
+    alsoSelectedOn: Set<String> = [],
     @ViewBuilder icon: () -> I
   ) -> some View {
-    let selected = nav.page == id
+    let selected = nav.page == id || alsoSelectedOn.contains(nav.page)
     return Button {
       nav.page = id
     } label: {
@@ -188,16 +178,56 @@ struct SettingsView: View {
 
   // MARK: Detail
 
+  /// Above the Apps page and every app's page: a menu to jump between them, and a way back to the list.
+  private var appsBar: some View {
+    HStack(spacing: 10) {
+      Menu {
+        Button("All apps") { nav.page = "launcher" }
+        Divider()
+        ForEach(layout.all.filter(\.hasSettings)) { app in
+          Button { nav.page = app.id } label: { Label { Text(app.name) } icon: { Image(systemName: app.symbol) } }
+        }
+      } label: {
+        Image(systemName: "line.3.horizontal")
+          .font(.system(size: 13, weight: .medium))
+          .frame(width: 26, height: 22)
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("Jump to an app's settings")
+
+      if nav.page != "launcher" {
+        Button { nav.page = "launcher" } label: {
+          Label("Apps", systemImage: "chevron.left").font(.callout.weight(.medium))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.accentColor)
+      }
+      Spacer()
+    }
+    .padding(.horizontal, 28)
+    .padding(.bottom, 2)
+  }
+
   private var detail: some View {
     VStack(spacing: 0) {
       Spacer().frame(height: 36)  // title bar area; each page has its own header card
+      if nav.page == "launcher" || Self.appPageIDs.contains(nav.page) { appsBar }
       Form {
         if nav.page == "general" {
           AppearanceSection()
           LoginItemSection()
+          BackupSettingsSections()
           UpdatesSection()
+        } else if nav.page == "welcome" {
+          WelcomePage(nav: nav)
         } else if nav.page == "diagnostics" {
           DiagnosticsPage()
+        } else if Self.appPageIDs.contains(nav.page),
+          let d = manager.descriptors.first(where: { $0.id == nav.page })
+        {
+          ToolPage(descriptor: d, manager: manager)
         } else if let d = tools.first(where: { $0.id == nav.page }) {
           ToolPage(descriptor: d, manager: manager)
           // Add-ons without a tab of their own (Blip) live on the File Shelf page.
@@ -211,11 +241,9 @@ struct SettingsView: View {
               ToolPage(descriptor: $0, manager: manager, addOn: true, addOnTitle: "Included tools")
             }
           }
-          // Calculator and Mirror have no sidebar rows of their own; they sit on the Apps page.
+          // Every small app is listed here, with its Settings button.
           if d.id == "launcher" {
-            ForEach(manager.descriptors.filter { Self.includedInApps.contains($0.id) }) {
-              ToolPage(descriptor: $0, manager: manager, addOn: true, addOnTitle: "Included apps")
-            }
+            AppsArranger(layout: layout, nav: nav)
           }
         }
       }
@@ -258,12 +286,12 @@ enum Look {
       "Pick screen colors, measure pixels, and manage Docker, databases, Node, and Python.",
     "audio": "Switch audio output and input devices instantly, or combine multiple outputs.",
     "authenticator":
-      "Two-factor codes in your menu bar with QR scanning, Keychain storage, and JSON backups.",
+      "Two-factor codes in your menu bar with QR scanning and Keychain storage.",
     "clipboard": "Searchable clipboard history. Press ⌥⌘V anywhere to pick an item and paste it.",
     "launcher":
-      "Dictation, Video Player, Calculator, Speed Test, Mirror and Script Runner. Click one to open it in its own window.",
+      "All your small apps in one place. Choose which show in the Apps tab, set their order, and open each one's settings.",
     "apps":
-      "Quick on/off switches for Dictation, Video Player, Script Runner, Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
+      "Quick on/off switches for Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
     "mirror": "See yourself in a small pinned window. The camera is on only while it is open.",
     "portmanager": "See what is listening on your ports, group them, and stop a port or a whole group.",
     "calculator":
@@ -301,12 +329,16 @@ private struct ToolPage: View {
   var addOn = false
   var addOnTitle: LocalizedStringKey = "Integrations"
   @StateObject private var job = Installer()
+  @ObservedObject private var layout = LauncherLayout.shared
 
   private var available: Bool { manager.isAvailable(descriptor) }
+  /// One of the small apps: its switch means "show it in the Apps tab". Hiding it also stops its
+  /// service; switching it back on only shows it again. The service is started from the Apps tab.
+  private var isSmallApp: Bool { LauncherLayout.appIDs.contains(descriptor.id) }
 
   var body: some View {
     if addOn { addOnSection } else { header }
-    if !addOn, available, manager.isEnabled(descriptor.id),
+    if !addOn, available, isSmallApp ? layout.isVisible(descriptor.id) : manager.isEnabled(descriptor.id),
       let tool = manager.active[descriptor.id], let settings = tool.makeSettingsView()
     {
       if Look.ownSections.contains(descriptor.id) {
@@ -328,21 +360,7 @@ private struct ToolPage: View {
       HStack(spacing: 14) {
         Look.tile(bigIcon, Look.tint(descriptor.id), size: 50)
         VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 7) {
-            Text(descriptor.name).font(.title3.weight(.semibold))
-            if available {
-              let on = manager.isEnabled(descriptor.id)
-              Text(on ? "Active" : "Off")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(on ? KitbagUI.success : .secondary)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2)
-                .background(
-                  (on ? KitbagUI.success : Color.secondary).opacity(0.14),
-                  in: Capsule()
-                )
-            }
-          }
+          Text(descriptor.name).font(.title3.weight(.semibold))
           if let b = Look.blurb[descriptor.id] {
             Text(b)
               .font(.callout)
@@ -375,7 +393,11 @@ private struct ToolPage: View {
   }
 
   private var enabled: Binding<Bool> {
-    Binding(
+    if isSmallApp {
+      return Binding(
+        get: { layout.isVisible(descriptor.id) }, set: { layout.setVisible(descriptor.id, $0) })
+    }
+    return Binding(
       get: { manager.isEnabled(descriptor.id) },
       set: { manager.setEnabled(descriptor.id, $0) })
   }

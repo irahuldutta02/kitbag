@@ -89,6 +89,19 @@ final class DictationSettings: ObservableObject {
   private let defaults: UserDefaults
 
   @Published var shortcut: Shortcut { didSet { save() } }
+  /// The hands-free (lock) shortcut: nil means double-tapping the Globe key, otherwise a key combination
+  /// that switches dictation on and off.
+  @Published var lockShortcut: Shortcut? {
+    didSet {
+      if let l = lockShortcut {
+        defaults.set(Int(l.keyCode), forKey: "dictation.lockKey")
+        defaults.set(Int(l.modifiers), forKey: "dictation.lockMods")
+        defaults.set(l.label, forKey: "dictation.lockLabel")
+      } else {
+        for k in ["dictation.lockKey", "dictation.lockMods", "dictation.lockLabel"] { defaults.removeObject(forKey: k) }
+      }
+    }
+  }
   /// Who cleans the transcript up: "claude", "local" (a model in Ollama), "apple" (the model built
   /// into macOS) or "off".
   @Published var provider: String { didSet { defaults.set(provider, forKey: "dictation.provider") } }
@@ -116,8 +129,18 @@ final class DictationSettings: ObservableObject {
   /// to the built-in default.
   @Published var cleanupPrompt: String { didSet { defaults.set(cleanupPrompt, forKey: "dictation.cleanupPrompt") } }
 
+  /// How many recent dictations are kept to look at again (0 keeps none).
+  static let historyChoices = [0, 10, 25, 50, 100, 200]
+  @Published var historyLimit: Int {
+    didSet {
+      defaults.set(historyLimit, forKey: DictationStats.historyLimitKey)
+      DictationStats.shared.limitChanged()
+    }
+  }
+
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    historyLimit = defaults.object(forKey: DictationStats.historyLimitKey) as? Int ?? DictationStats.defaultHistoryLimit
     let wasOff = defaults.object(forKey: "dictation.refine") as? Bool == false  // older versions
     let savedProvider = defaults.string(forKey: "dictation.provider") ?? (wasOff ? "off" : "claude")
     provider = Self.migrated(provider: savedProvider, appleSupported: AppleModel.status != .unsupported)
@@ -136,6 +159,14 @@ final class DictationSettings: ObservableObject {
     effort = defaults.string(forKey: "dictation.effort") ?? "low"
     language = defaults.string(forKey: "dictation.language") ?? ""
     cleanupPrompt = defaults.string(forKey: "dictation.cleanupPrompt") ?? ClaudeCLI.instructions
+    if let code = defaults.object(forKey: "dictation.lockKey") as? Int,
+      let mods = defaults.object(forKey: "dictation.lockMods") as? Int,
+      let label = defaults.string(forKey: "dictation.lockLabel")
+    {
+      lockShortcut = Shortcut(keyCode: UInt32(code), modifiers: UInt32(mods), label: label)
+    } else {
+      lockShortcut = nil
+    }
     if let code = defaults.object(forKey: "dictation.key") as? Int,
       let mods = defaults.object(forKey: "dictation.mods") as? Int,
       let label = defaults.string(forKey: "dictation.label")

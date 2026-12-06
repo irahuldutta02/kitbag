@@ -20,9 +20,6 @@ final class AuthenticatorModel: ObservableObject {
   /// The code that is on the clipboard, shown in the confirmation.
   @Published private(set) var copiedCode = ""
   @Published var clearAfterCopy: Bool { didSet { defaults.set(clearAfterCopy, forKey: Self.clearKey) } }
-  @Published private(set) var lastBackup: Date?
-  /// Accounts changed since the last backup.
-  @Published private(set) var needsBackup: Bool
 
   /// The key combination that opens the Authenticator tab anywhere; `nil` when turned off.
   @Published private(set) var shortcut: KeyShortcut?
@@ -36,8 +33,6 @@ final class AuthenticatorModel: ObservableObject {
   private var hotKeyEnabled = false
 
   private static let clearKey = "kitbag.auth.clearAfterCopy"
-  private static let backupKey = "kitbag.auth.lastBackup"
-  private static let dirtyKey = "kitbag.auth.dirty"
   static let clipboardClearDelay: TimeInterval = 30
   static let copiedBadgeTime: TimeInterval = 1.6
 
@@ -56,8 +51,6 @@ final class AuthenticatorModel: ObservableObject {
     self.defaults = defaults
     self.pasteboard = pasteboard
     clearAfterCopy = (defaults.object(forKey: Self.clearKey) as? Bool) ?? true
-    lastBackup = defaults.object(forKey: Self.backupKey) as? Date
-    needsBackup = defaults.bool(forKey: Self.dirtyKey)
     shortcut = KeyShortcut.load(from: defaults, prefix: Self.shortcutPrefix, default: Self.defaultShortcut)
   }
 
@@ -85,7 +78,9 @@ final class AuthenticatorModel: ObservableObject {
       loaded = true
       locked = false
       storageError = nil
-      refreshOrder()
+      // Names imported earlier may still hold link-style text ("Amazon+Web+Services").
+      let tidy = entries.map(LabelText.cleaned)
+      if tidy != entries, commit(tidy) {} else { refreshOrder() }
     } catch is VaultLocked {
       locked = true
     } catch {
@@ -173,7 +168,7 @@ final class AuthenticatorModel: ObservableObject {
     guard loaded else { return (0, list.count) }
     var next = entries
     var added = 0
-    for var e in list where e.isValid {
+    for var e in list.map(LabelText.cleaned) where e.isValid {
       if next.contains(where: { $0.sameAccount(as: e) }) { continue }
       e.secret = Base32.normalize(e.secret)
       if next.contains(where: { $0.id == e.id }) { e.id = UUID() }
@@ -195,6 +190,7 @@ final class AuthenticatorModel: ObservableObject {
 
   func delete(_ id: UUID) { commit(entries.filter { $0.id != id }) }
   func removeAll() { commit([]) }
+  func delete(ids: Set<UUID>) { commit(entries.filter { !ids.contains($0.id) }) }
 
   func togglePin(_ id: UUID) {
     guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -218,8 +214,6 @@ final class AuthenticatorModel: ObservableObject {
     }
     entries = next
     storageError = nil
-    needsBackup = true
-    defaults.set(true, forKey: Self.dirtyKey)
     return true
   }
 
@@ -261,16 +255,9 @@ final class AuthenticatorModel: ObservableObject {
     entries = next
   }
 
-  // MARK: Backup
+  // MARK: Backup (the app-wide backup in Settings ▸ General uses these)
 
   func exportBackup() throws -> Data { try Backup.encode(entries) }
-
-  func markBackedUp(at date: Date = Date()) {
-    lastBackup = date
-    needsBackup = false
-    defaults.set(date, forKey: Self.backupKey)
-    defaults.set(false, forKey: Self.dirtyKey)
-  }
 
   /// Merges a backup into the current accounts; nothing is removed or replaced.
   func restore(from data: Data) -> RestoreSummary {

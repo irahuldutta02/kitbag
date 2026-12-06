@@ -125,9 +125,12 @@ enum ClaudeCLI {
   static func refine(
     _ text: String, model: String, effort: String, prompt: String = ClaudeCLI.instructions, cli: String
   ) async throws -> Refined {
-    try await withCheckedThrowingContinuation { cont in
+    let box = ProcessBox()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { cont in
       DispatchQueue.global().async {
         let p = Process()
+        box.set(p)
         p.executableURL = URL(fileURLWithPath: cli)
         let effortArgs = effort.isEmpty ? [] : ["--effort", effort]
         p.arguments = effortArgs + [
@@ -156,6 +159,23 @@ enum ClaudeCLI {
         let reason = String(decoding: err, as: UTF8.self).split(separator: "\n").last.map(String.init)
         cont.resume(throwing: RefineError.failed(reason ?? String(localized: "Claude Code didn't answer.")))
       }
+      }
+    } onCancel: { box.terminate() }
+  }
+
+  /// Lets a cancelled task stop the program it started.
+  private final class ProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+    func set(_ p: Process) {
+      lock.lock(); defer { lock.unlock() }
+      process = p
+    }
+    func terminate() {
+      lock.lock(); defer { lock.unlock() }
+      cancelled = true
+      if let p = process, p.isRunning { p.terminate() }
     }
   }
 

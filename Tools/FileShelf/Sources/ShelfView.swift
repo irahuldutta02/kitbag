@@ -755,6 +755,7 @@ private struct ItemList: View {
         }
       }
     }
+    .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
     .frame(maxHeight: 150)
   }
 }

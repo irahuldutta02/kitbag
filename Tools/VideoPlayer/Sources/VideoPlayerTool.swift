@@ -10,6 +10,7 @@ public final class VideoPlayerTool: KitbagTool {
     name: "Video Player",
     symbol: "play.rectangle.fill",
     showsMenuTab: false, listedInApps: true, appsCategory: "media", popsOut: true,
+    ownsWindow: true,
     make: { VideoPlayerTool() }
   )
 
@@ -24,6 +25,9 @@ public final class VideoPlayerTool: KitbagTool {
 
   /// Switching Video Player on from Quick Toggle (or the Apps grid) starts the server straight away.
   public func switchedOnByUser() { model?.startServerAndKeep() }
+
+  /// Opening Video Player from the Apps grid goes straight to the player in your chosen browser.
+  public func openWindow() { model?.openPlayer() }
 
   public func stop() {
     model?.stop()
