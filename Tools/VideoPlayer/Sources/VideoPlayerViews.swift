@@ -213,10 +213,10 @@ struct VideoPlayerMenuView: View {
     guard let url = model.serverBaseURL else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(url.absoluteString, forType: .string)
-    withAnimation { copied.value = true }
+    copied.value = true
     Task {
       try? await Task.sleep(nanoseconds: 1_400_000_000)
-      withAnimation { copied.value = false }
+      copied.value = false
     }
   }
 
@@ -410,19 +410,20 @@ struct VideoPlayerSettingsView: View {
 
       LabeledContent("Quick launch") {
         HStack(spacing: 8) {
-          Button("Choose Video…") { model.chooseVideoAndOpen() }
-            .controlSize(.small)
-          Button("Open Player") { model.openPlayer() }
+          if model.started {
+            Button("Choose Video…") { model.chooseVideoAndOpen() }
+              .controlSize(.small)
+          }
+          // Opening through the app switches Video Player on first.
+          Button("Open Player") {
+            NotificationCenter.default.post(name: .kitbagOpenPopup, object: "videoplayer")
+          }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
       }
     } header: {
       Text("Browser & Launch")
-    } footer: {
-      Text(
-        "Choose which browser opens the local player. Picking a Chromium browser such as Google Chrome or Arc makes sharing a tab with audio in Google Meet effortless."
-      )
     }
     .onAppear {
       model.refresh()
@@ -477,10 +478,6 @@ struct VideoPlayerSettingsView: View {
       }
     } header: {
       Text("Playback & Streaming")
-    } footer: {
-      Text(
-        "Original quality copies H.264 video with zero re-encoding from the start. Seeking, non-H.264 codecs (HEVC/MKV), and upscaling transcode on the fly with VideoToolbox."
-      )
     }
   }
 
@@ -557,9 +554,6 @@ struct VideoPlayerSettingsView: View {
       }
 
       HStack {
-        Text("Changes sync live to open player tabs.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
         Spacer()
         Button("Reset Appearance") {
           settings.resetAppearanceDefaults()
@@ -598,7 +592,7 @@ struct VideoPlayerSettingsView: View {
       Text("Subtitles")
     } footer: {
       Text(
-        "Supports embedded text tracks (SRT, ASS, WebVTT) and matching external subtitle files. Use G and H during playback to nudge subtitle timing."
+        "G and H adjust subtitle timing during playback."
       )
     }
   }
@@ -714,10 +708,6 @@ struct VideoPlayerSettingsView: View {
       }
     } header: {
       Text("Server & Engine")
-    } footer: {
-      Text(
-        "The server binds exclusively to 127.0.0.1 and is never exposed to your network."
-      )
     }
   }
 

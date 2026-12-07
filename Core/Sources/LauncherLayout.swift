@@ -3,14 +3,32 @@ import SwiftUI
 /// One of Kitbag's small apps as the Apps tab and its Settings page know it.
 public struct LauncherEntry: Identifiable {
   public let id: String
-  public let name: LocalizedStringKey
+  public let title: String
+  /// What it does, in a few words: the row's second line.
+  public let summary: String
   public let symbol: String
   public let tint: Color
-  /// Keeps running after you open it (dictation, the video server, running scripts): its tile shows
-  /// a running dot and offers stop and settings buttons.
-  public let service: Bool
+  /// Keeps running after you open it (dictation, the video server, running scripts): its row shows
+  /// that it is on and offers a way to stop it.
+  public var service = false
+  /// Opening it means switching it on or off; it has no window.
+  public var isSwitch = false
+  /// Works in the background whenever it is enabled; there is nothing to start or stop.
+  public var alwaysOn = false
   /// Has a Settings page of its own.
-  public let hasSettings: Bool
+  public var hasSettings = false
+  /// Extra words the search matches.
+  public var keywords = ""
+
+  public var name: LocalizedStringKey { LocalizedStringKey(title) }
+
+  /// True if every word of the query appears in the name, description or keywords.
+  public func matches(_ query: String) -> Bool {
+    let text = "\(title) \(summary) \(keywords)"
+    return query.split(whereSeparator: \.isWhitespace).allSatisfy {
+      text.localizedStandardContains($0)
+    }
+  }
 }
 
 /// Which apps the Apps tab shows, and in what order. Shared by the tab and its Settings page.
@@ -20,29 +38,46 @@ public final class LauncherLayout: ObservableObject {
 
   public static let catalog = [
     LauncherEntry(
-      id: "dictation", name: "Dictation", symbol: "mic.fill", tint: .red, service: true,
-      hasSettings: true),
+      id: "dictation", title: "Dictation", summary: "Speak and paste the text", symbol: "mic.fill",
+      tint: .red, service: true, isSwitch: true, hasSettings: true, keywords: "voice speech"),
     LauncherEntry(
-      id: "calculator", name: "Calculator", symbol: "plus.forwardslash.minus", tint: .brown,
-      service: false, hasSettings: false),
+      id: "calculator", title: "Calculator", summary: "Quick sums in a floating window",
+      symbol: "plus.forwardslash.minus", tint: .brown, keywords: "math"),
     LauncherEntry(
-      id: "speedtest", name: "Speed Test", symbol: "arrow.up.arrow.down", tint: .orange,
-      service: false, hasSettings: false),
+      id: "speedtest", title: "Speed Test", summary: "Check your internet speed",
+      symbol: "arrow.up.arrow.down", tint: .orange, keywords: "network download upload wifi"),
     LauncherEntry(
-      id: "videoplayer", name: "Video Player", symbol: "play.rectangle.fill",
-      tint: Color(red: 0.96, green: 0.35, blue: 0.24), service: true, hasSettings: true),
+      id: "videoplayer", title: "Video Player", summary: "Play local videos in your browser",
+      symbol: "play.rectangle.fill", tint: Color(red: 0.96, green: 0.35, blue: 0.24), service: true,
+      hasSettings: true, keywords: "movie mkv mp4"),
     LauncherEntry(
-      id: "mirror", name: "Mirror", symbol: "person.crop.square", tint: .yellow, service: false,
-      hasSettings: false),
+      id: "mirror", title: "Mirror", summary: "See yourself through the camera",
+      symbol: "person.crop.square", tint: .yellow, keywords: "webcam"),
     LauncherEntry(
-      id: "scriptrunner", name: "Script Runner", symbol: "terminal.fill", tint: .indigo,
-      service: true, hasSettings: true),
+      id: "scriptrunner", title: "Script Runner", summary: "Run your Python and JavaScript files",
+      symbol: "terminal.fill", tint: .indigo, service: true, hasSettings: true, keywords: "code"),
+    LauncherEntry(
+      id: "caffeinate", title: "Caffeinate", summary: "Keep your Mac awake",
+      symbol: "cup.and.saucer.fill", tint: .orange, service: true, isSwitch: true,
+      keywords: "sleep coffee display"),
+    LauncherEntry(
+      id: "typingpractice", title: "Typing Practice", summary: "Test your speed and accuracy",
+      symbol: "character.cursor.ibeam", tint: .green, keywords: "wpm keyboard"),
+    LauncherEntry(
+      id: "keyboardcleaner", title: "Clean Keyboard", summary: "Lock the keys while you wipe",
+      symbol: "keyboard", tint: .gray, keywords: "lock cleaning"),
+    LauncherEntry(
+      id: "snippets", title: "Snippets", summary: "Type :name, get your text",
+      symbol: "text.badge.plus", tint: .teal, alwaysOn: true, hasSettings: true,
+      keywords: "text expander shortcut keyword replace"),
   ]
 
   public static var appIDs: Set<String> { Set(catalog.map(\.id)) }
 
   /// Called when an app is hidden, so its service can be stopped too.
   public var onHide: ((String) -> Void)?
+  /// Called when an app is shown again, so one that is always on can start.
+  public var onShow: ((String) -> Void)?
 
   @Published public private(set) var order: [String]
   @Published public private(set) var hidden: Set<String>
@@ -77,15 +112,20 @@ public final class LauncherLayout: ObservableObject {
   public func setVisible(_ id: String, _ on: Bool) {
     if on { hidden.remove(id) } else { hidden.insert(id) }
     defaults.set(Array(hidden), forKey: Self.hiddenKey)
-    if !on { onHide?(id) }
+    if on { onShow?(id) } else { onHide?(id) }
   }
 
-  /// Moves an app one place up (`-1`) or down (`+1`) in the full list.
+  /// Moves an app to a place in the full list; the apps in between shift over.
+  public func move(_ id: String, to index: Int) {
+    guard let i = order.firstIndex(of: id), order.indices.contains(index), i != index else { return }
+    order.remove(at: i)
+    order.insert(id, at: index)
+    defaults.set(order, forKey: Self.orderKey)
+  }
+
+  /// Moves an app one place up (`-1`) or down (`+1`).
   public func move(_ id: String, by step: Int) {
     guard let i = order.firstIndex(of: id) else { return }
-    let j = i + step
-    guard order.indices.contains(j) else { return }
-    order.swapAt(i, j)
-    defaults.set(order, forKey: Self.orderKey)
+    move(id, to: i + step)
   }
 }

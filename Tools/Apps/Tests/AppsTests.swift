@@ -1,4 +1,3 @@
-import Carbon.HIToolbox
 import Foundation
 import KitbagCore
 import Testing
@@ -43,27 +42,6 @@ import Testing
     withIsolatedDefaults { defaults in
       let model = AppsModel(defaults: defaults)
       #expect(model.grouped(apps: []).isEmpty)
-    }
-  }
-
-  @Test func defaultShortcutAndPersistenceAndClearing() {
-    withIsolatedDefaults { defaults in
-      let initial = AppsModel(defaults: defaults)
-      #expect(initial.shortcut == AppsModel.defaultShortcut)
-      #expect(initial.shortcut?.display == "⌃⌥A")
-
-      let custom = KeyShortcut(
-        keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(controlKey | shiftKey), label: "P")
-      #expect(initial.setShortcut(custom))
-      #expect(initial.shortcut == custom)
-      #expect(AppsModel(defaults: defaults).shortcut == custom)
-
-      #expect(initial.setShortcut(nil))
-      #expect(initial.shortcut == nil)
-      #expect(AppsModel(defaults: defaults).shortcut == nil)
-
-      #expect(initial.setShortcut(AppsModel.defaultShortcut))
-      #expect(AppsModel(defaults: defaults).shortcut == AppsModel.defaultShortcut)
     }
   }
 }

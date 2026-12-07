@@ -34,7 +34,7 @@ struct AuthenticatorView: View {
           if let first = model.filtered(ui.query).first { model.copyCode(first) }
         }
         Button {
-          withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) { ui.adding.toggle() }
+          ui.adding.toggle()
         } label: {
           Image(systemName: ui.adding ? "xmark" : "plus")
             .font(.system(size: 12.5, weight: .bold))
@@ -53,9 +53,8 @@ struct AuthenticatorView: View {
 
       if ui.adding {
         AddChoices(model: model) {
-          withAnimation(.easeOut(duration: 0.15)) { ui.adding = false }
+          ui.adding = false
         }
-        .transition(.opacity.combined(with: .move(edge: .top)))
       }
 
       if let err = model.storageError {
@@ -100,12 +99,10 @@ struct AuthenticatorView: View {
                     ui.hovered = $0 ? entry.id : (ui.hovered == entry.id ? nil : ui.hovered)
                   },
                   toggle: {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                      ui.expanded = ui.expanded == entry.id ? nil : entry.id
-                    }
+                    ui.expanded = ui.expanded == entry.id ? nil : entry.id
                   },
                   close: {
-                    withAnimation(.easeInOut(duration: 0.15)) { ui.expanded = nil }
+                    ui.expanded = nil
                   }
                 )
               }
@@ -393,7 +390,6 @@ private struct EntryRow: View {
             }
           }
         }
-        .transition(.opacity)
       }
     }
     .padding(.horizontal, 10)
@@ -420,12 +416,10 @@ private struct EntryRow: View {
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(KitbagUI.success, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
       }
     }
-    .animation(.easeOut(duration: 0.16), value: copied)
     .onHover(perform: hover)
     .help("Click to copy code")
     .accessibilityElement(children: .contain)

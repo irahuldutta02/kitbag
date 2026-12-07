@@ -11,6 +11,17 @@ public final class ScriptRunnerTool: KitbagTool {
     ownsWindow: true,
     make: { ScriptRunnerTool() })
 
+  /// Your script files in the app-wide backup.
+  public static var dataBackup: BackupSection {
+    BackupSection(
+      id: "scripts", title: String(localized: "Scripts"),
+      export: { _ in try ScriptLibrary.export(ScriptRunnerModel.savedFolder()) },
+      restore: { data in
+        let added = try ScriptLibrary.restore(data, to: ScriptRunnerModel.savedFolder())
+        return String(localized: "added \(added).")
+      })
+  }
+
   private var model: ScriptRunnerModel?
   private var controller: ScriptWindowController?
   public init() {}
@@ -31,6 +42,8 @@ public final class ScriptRunnerTool: KitbagTool {
     controller = nil
     model = nil
   }
+
+  public func startForSettings() { model = ScriptRunnerModel() }
 
   public func openWindow() { controller?.show() }
 

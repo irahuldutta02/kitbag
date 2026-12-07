@@ -21,7 +21,7 @@ final class AuthenticatorModel: ObservableObject {
   @Published private(set) var copiedCode = ""
   @Published var clearAfterCopy: Bool { didSet { defaults.set(clearAfterCopy, forKey: Self.clearKey) } }
 
-  /// The key combination that opens the Authenticator tab anywhere; `nil` when turned off.
+  /// The key combination that opens the codes pop-up anywhere; `nil` when turned off.
   @Published private(set) var shortcut: KeyShortcut?
   /// False if another app already owns the shortcut.
   @Published private(set) var shortcutWorks = true
@@ -45,6 +45,7 @@ final class AuthenticatorModel: ObservableObject {
   /// copying a code doesn't make the list jump; the new order shows the next time it opens.
   private var rankedCopies: [UUID: Int] = [:]
   var scanning = false
+  private lazy var picker = CodePicker(model: self)
 
   init(storage: VaultStorage = KeychainVault(), defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general) {
     self.storage = storage
@@ -58,9 +59,7 @@ final class AuthenticatorModel: ObservableObject {
   func start(registerHotKey: Bool = true, readVault: Bool = true) {
     if registerHotKey {
       hotKeyEnabled = true
-      hotKey.onPress = {
-        NotificationCenter.default.post(name: .kitbagOpenTab, object: "authenticator")
-      }
+      hotKey.onPress = { [weak self] in self?.picker.toggle() }
       registerShortcut()
     }
     // Reading the Keychain here would pop up a password prompt at launch (e.g. right after an update).
@@ -91,6 +90,7 @@ final class AuthenticatorModel: ObservableObject {
   }
 
   func stop() {
+    picker.close()
     hotKey.unregister()
     hotKeyEnabled = false
   }

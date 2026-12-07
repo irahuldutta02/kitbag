@@ -210,18 +210,46 @@ final class ClipboardModel: ObservableObject {
       guide.begin(onGranted: {})
       return
     }
-    // Give keyboard focus a moment to return to the app after the pop-up closes.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-      let src = CGEventSource(stateID: .combinedSessionState)
-      for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
-        e?.flags = .maskCommand
-        e?.post(tap: .cghidEventTap)
-      }
-    }
+    CursorPopup.pressPaste()
   }
 
   func showPopup() { popup.show() }
+
+  // MARK: Backup
+
+  private struct Pinned: Codable {
+    var item: ClipItem
+    var payload: Data?
+  }
+
+  /// Pinned items with their contents. The rest of the history is passing, and left out.
+  func exportPinned() throws -> Data {
+    let pinned = items.filter(\.pinned).map {
+      Pinned(item: $0, payload: $0.hasPayload ? try? Data(contentsOf: payloadURL($0.id)) : nil)
+    }
+    return try PropertyListEncoder().encode(pinned)
+  }
+
+  /// Adds the pinned items that aren't here, and pins ones that are. Returns how many were added.
+  func restorePinned(_ data: Data) throws -> Int {
+    var added = 0
+    for saved in try PropertyListDecoder().decode([Pinned].self, from: data) {
+      if let i = items.firstIndex(where: { $0.hash == saved.item.hash }) {
+        items[i].pinned = true
+        continue
+      }
+      if saved.item.hasPayload {
+        guard let payload = saved.payload,
+          (try? payload.write(to: payloadURL(saved.item.id), options: .atomic)) != nil
+        else { continue }
+      }
+      items.append(saved.item)
+      added += 1
+    }
+    sort()
+    save()
+    return added
+  }
 
   // MARK: Storage
 

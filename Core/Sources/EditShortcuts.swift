@@ -14,7 +14,8 @@ public enum EditShortcuts {
   }
 
   private static func handle(_ event: NSEvent) -> Bool {
-    guard NSApp.keyWindow?.firstResponder is NSText else { return false }
+    // The event's own window: a pop-up takes keys without Kitbag being active.
+    guard let text = (event.window ?? NSApp.keyWindow)?.firstResponder as? NSText else { return false }
     let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
       .subtracting([.capsLock, .numericPad, .function])
     let ctrl = flags.contains(.control), cmd = flags.contains(.command)
@@ -31,6 +32,6 @@ public enum EditShortcuts {
     case ("z", true), ("y", false): action = Selector(("redo:"))
     default: return false
     }
-    return NSApp.sendAction(action, to: nil, from: nil)
+    return text.tryToPerform(action, with: nil)
   }
 }

@@ -135,11 +135,6 @@ private struct AppleModelRows: View {
       Label(error, systemImage: "exclamationmark.triangle.fill")
         .font(.callout).foregroundStyle(KitbagUI.danger)
     }
-    Label(
-      "Apple's newer speech model, managed by macOS. Each language downloads once.",
-      systemImage: "info.circle"
-    )
-    .font(.callout).foregroundStyle(.secondary)
   }
 
   /// The model's languages, plus the one picked under another engine so the picker can still show it.
@@ -225,7 +220,6 @@ struct DictationSettingsView: View {
       HStack(spacing: 10) {
         VStack(alignment: .leading, spacing: 2) {
           Text("Hands-free (lock on/off)")
-          Text("Keeps dictation on without holding a key").font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
         Keycap(
@@ -246,15 +240,11 @@ struct DictationSettingsView: View {
           Spacer()
           Button("Open Keyboard Settings…") { model.openKeyboardSettings() }.controlSize(.small)
         }
-      } else {
-        hint("Press to start, press again to finish", "hand.tap.fill")
       }
       if settings.lockShortcut == nil {
-        hint("Double-tap the Globe key to start hands-free, double-tap again to stop", "repeat")
-      } else {
-        hint("Press the hands-free shortcut to start, press it again to stop", "repeat")
+        hint("Double-tap 🌐 for hands-free", "repeat")
       }
-      hint("Esc cancels while listening or processing, and nothing is pasted", "escape")
+      hint("Esc cancels", "escape")
     } header: {
       Text("Shortcut")
     }
@@ -309,9 +299,6 @@ struct DictationSettingsView: View {
             }
             .frame(maxWidth: 220, alignment: .trailing)
           }
-          hint(
-            "Auto-detect finds the language of each recording. Pick languages you speak to narrow it down, or leave it on any language.",
-            "info.circle")
         }
         DisclosureGroup("Whisper setup", isExpanded: $ui.whisper) { whisperRows }
       } else {
@@ -337,7 +324,6 @@ struct DictationSettingsView: View {
         Text("System language").tag("")
         ForEach(DictationSettings.languages) { Text($0.name).tag($0.id) }
       }
-      hint("Built into macOS. No download needed, though it supports fewer languages.", "info.circle")
     }
   }
 
@@ -426,16 +412,10 @@ struct DictationSettingsView: View {
       case "apple":
         appleRows
       default:
-        hint("Your words are pasted exactly as recognized.", "info.circle")
+        EmptyView()
       }
     } header: {
       Text("Clean-up")
-    } footer: {
-      if settings.provider != "off" {
-        Text(
-          "Removes filler words and fixes punctuation while keeping the language and terms you spoke."
-        )
-      }
     }
   }
 
@@ -446,9 +426,6 @@ struct DictationSettingsView: View {
     case .downloading: status(ready: false, ok: "", todo: "macOS is still downloading the model")
     case .unsupported: status(ready: false, ok: "", todo: "Not available on this Mac")
     }
-    hint(
-      "A small model: fast and private, but it tidies less than the others. If its answer strays from your words, they are pasted as spoken.",
-      "info.circle")
   }
 
   // MARK: Claude Code status and actions
@@ -518,7 +495,7 @@ struct DictationSettingsView: View {
                 .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
             )
           HStack {
-            Text("Sent to the model with every dictation. Keep the <transcript> convention.")
+            Text("Keep the <transcript> convention.")
               .font(.caption).foregroundStyle(.secondary)
             Spacer()
             Button("Reset to Default") { settings.resetPrompt() }
@@ -584,8 +561,8 @@ struct DictationSettingsView: View {
 
   private var testHint: LocalizedStringKey {
     switch model.phase {
-    case .idle: return "Press Start, speak, then press Stop. Uses your current settings."
-    case .listening: return "Listening… press Stop when you're done."
+    case .idle: return ""
+    case .listening: return "Listening…"
     case .processing: return "Transcribing & cleaning up…"
     }
   }
@@ -683,7 +660,6 @@ struct DictationSettingsView: View {
         }
       }
       HStack {
-        Text("Open the history from the Apps tab, or here.").font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("Open History") { DictationHistory.show() }.controlSize(.small)
       }

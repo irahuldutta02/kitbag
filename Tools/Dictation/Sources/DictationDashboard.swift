@@ -10,21 +10,16 @@ enum DictationDashboard {
 
   static func show() {
     if window == nil {
-      let w = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 800, height: 700),
-        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-        backing: .buffered, defer: false)
+      let w = FloatingWindow(
+        size: NSSize(width: 800, height: 700),
+        style: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
       w.title = String(localized: "Dictation Dashboard")
       w.titlebarAppearsTransparent = true
       w.isMovableByWindowBackground = true
       w.contentViewController = NSHostingController(rootView: DashboardView())
-      w.isReleasedWhenClosed = false
-      w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-      w.level = .floating
       w.center()
       window = w
     }
-    NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }
 }
@@ -328,7 +323,7 @@ struct DashboardView: View {
   private var footer: some View {
     HStack {
       Text(
-        "Cost reflects Claude API pricing when Claude cleanup is used. Local models, Apple AI and Claude subscriptions aren't billed per call."
+        "Cost is at Claude API rates."
       )
       .font(.caption)
       .foregroundStyle(.secondary)

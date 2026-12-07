@@ -28,13 +28,11 @@ final class OverlayState: ObservableObject {
 final class DictationOverlay {
   let state = OverlayState()
   private var panel: NSPanel?
-  private var shownCount = 0  // bumped by show(), so a stale hide doesn't tear down a new pill
 
   /// Extra transparent margin around the pill so its drop shadow is never clipped.
   private static let shadowInset: CGFloat = 14
 
   func show() {
-    shownCount += 1
     if panel == nil {
       let host = NSHostingView(rootView: OverlayView(state: state))
       host.frame = NSRect(origin: .zero, size: panelSize(for: .listening))
@@ -51,6 +49,7 @@ final class DictationOverlay {
       p.ignoresMouseEvents = true
       p.isReleasedWhenClosed = false
       p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+      p.animationBehavior = .none
       panel = p
     }
     guard let p = panel else { return }
@@ -68,42 +67,14 @@ final class DictationOverlay {
       height: size.height
     )
 
-    if p.isVisible && p.alphaValue > 0.5 {
-      // Already visible: morph frame smoothly without flashing alpha back to 0.
-      NSAnimationContext.runAnimationGroup { ctx in
-        ctx.duration = 0.18
-        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        p.animator().setFrame(targetFrame, display: true)
-      }
-    } else {
-      p.setFrame(targetFrame, display: true)
-      p.alphaValue = 0
-      p.orderFrontRegardless()
-      NSAnimationContext.runAnimationGroup { ctx in
-        ctx.duration = 0.16
-        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        p.animator().alphaValue = 1
-      }
-    }
+    p.setFrame(targetFrame, display: true)
+    p.orderFrontRegardless()
   }
 
   func hide() {
-    guard let p = panel else { return }
-    let count = shownCount
-    NSAnimationContext.runAnimationGroup(
-      { ctx in
-        ctx.duration = 0.2
-        p.animator().alphaValue = 0
-      },
-      completionHandler: {
-        MainActor.assumeIsolated {
-          guard self.shownCount == count else { return }  // shown again meanwhile
-          p.orderOut(nil)
-          // Drop the view so its pulsing dot can't keep animating (and burning CPU) while hidden.
-          p.contentView = nil
-          if self.panel === p { self.panel = nil }
-        }
-      })
+    panel?.orderOut(nil)
+    panel?.contentView = nil
+    panel = nil
   }
 
   private func panelSize(for mode: OverlayState.Mode) -> NSSize {
@@ -155,29 +126,17 @@ private struct OverlayView: View {
   }
 }
 
-/// Subtle pulsing red recording indicator.
+/// Red recording indicator.
 private struct RecordingDot: View {
-  @StateObject private var pulse = UIBox(false)
-
   var body: some View {
-    ZStack {
-      Circle()
-        .fill(KitbagUI.danger.opacity(pulse.value ? 0.15 : 0.4))
-        .frame(width: pulse.value ? 15 : 10, height: pulse.value ? 15 : 10)
-      Circle()
-        .fill(KitbagUI.danger)
-        .frame(width: 7, height: 7)
-    }
-    .frame(width: 15, height: 15)
-    .onAppear {
-      withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
-        pulse.value = true
-      }
-    }
+    Circle()
+      .fill(KitbagUI.danger)
+      .frame(width: 9, height: 9)
+      .frame(width: 15, height: 15)
   }
 }
 
-/// Symmetric live audio bars that respond smoothly to voice amplitude.
+/// Symmetric live audio bars that follow voice amplitude.
 private struct Waveform: View {
   let levels: [Float]
   private let bars = 11
@@ -195,6 +154,5 @@ private struct Waveform: View {
           .frame(width: 3, height: 4 + level * 19)
       }
     }
-    .animation(.linear(duration: 0.06), value: levels)
   }
 }

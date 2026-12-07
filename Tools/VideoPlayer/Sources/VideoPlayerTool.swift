@@ -23,6 +23,12 @@ public final class VideoPlayerTool: KitbagTool {
     model = m
   }
 
+  public func startForSettings() {
+    let m = VideoPlayerModel()
+    m.refresh()
+    model = m
+  }
+
   /// Switching Video Player on from Quick Toggle (or the Apps grid) starts the server straight away.
   public func switchedOnByUser() { model?.startServerAndKeep() }
 

@@ -28,9 +28,6 @@ public struct UpdatesSection: View {
       Text("Updates")
     } footer: {
       VStack(alignment: .leading, spacing: 4) {
-        Text(
-          "Kitbag checks GitHub for a newer release once a day. Nothing is installed until you say so, and every download is verified before replacing the app."
-        )
         if !updater.hasStableSignature {
           Text(
             "This copy of Kitbag isn't signed with a stable certificate, so macOS may ask you to re-allow Accessibility, Screen Recording, and Keychain access after an update. Run scripts/setup-signing.sh once to avoid that."

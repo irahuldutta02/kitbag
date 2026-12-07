@@ -20,159 +20,219 @@ public final class AppLauncherTool: KitbagTool {
   public func makeMenuView() -> AnyView { AnyView(AppLauncherView(state: state)) }
 }
 
-/// The on/off state of the tools behind the grid, as published by the tool manager.
+/// The on/off state of the tools behind the list, as published by the tool manager.
 @MainActor
 final class LauncherState: ObservableObject {
   @Published var switches: [String: ToolSwitch] = [:]
 }
 
-/// Home-screen style grid: a big rounded icon with its name underneath. Which apps show, and in what
-/// order, is set on the Apps page in Settings.
+/// A searchable list: type to filter, ↑↓ to pick, Return to open. Each row has its options on the
+/// right. Which apps show, and in what order, is set on the Apps page in Settings.
 private struct AppLauncherView: View {
   @ObservedObject var state: LauncherState
   @ObservedObject private var layout = LauncherLayout.shared
+  @StateObject private var search = LauncherSearch()
 
-  private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
+  private static let rowHeight: CGFloat = 44
+  private static let rowSpacing: CGFloat = 2
+  private static let maxVisibleRows = 9.5  // past this, the half row shows there is more to scroll to
+
+  private var results: [LauncherEntry] { layout.visible.filter { $0.matches(search.query) } }
 
   var body: some View {
     if layout.visible.isEmpty {
-      VStack(spacing: 6) {
-        Text("No apps shown").font(.callout.weight(.semibold))
-        Text("Choose which apps appear here in Settings ▸ Apps.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.center)
-      }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 18)
-      .card()
+      empty("No apps shown", "Choose which apps appear here in Settings ▸ Apps.")
     } else {
-      LazyVGrid(columns: columns, spacing: 10) {
-        ForEach(layout.visible) { app in
-          LauncherTile(app: app, toggle: state.switches[app.id])
+      VStack(spacing: 8) {
+        SearchFieldBar(
+          "Search apps", text: $search.query, autoFocus: true, plainPlaceholder: "Search apps",
+          onSubmit: openSelected, onMove: move)
+        if results.isEmpty {
+          empty("No matches", "Try another name.")
+        } else {
+          list
         }
       }
-      .padding(.vertical, 4)
-      .card(padding: 10)
+      .onChange(of: search.query) { _, _ in search.selection = results.first?.id }
     }
   }
-}
 
-private struct LauncherTile: View {
-  let app: LauncherEntry
-  let toggle: ToolSwitch?
-  @StateObject private var hover = UIBox(false)
-  private var hovering: Bool { hover.value }
+  /// The highlighted row: the one picked with the arrows or the pointer, else the first.
+  private var selectedID: String? {
+    results.contains { $0.id == search.selection } ? search.selection : results.first?.id
+  }
 
-  private var running: Bool { app.service && toggle?.isOn == true }
-
-  var body: some View {
-    VStack(spacing: 6) {
-      icon
-      // The name, which turns into a small toolbar while the pointer is over a running-type app.
-      ZStack {
-        if app.service && hovering {
-          toolbar.transition(.opacity)
-        } else {
-          Text(app.name)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-            .foregroundStyle(.primary)
-            .transition(.opacity)
+  private var list: some View {
+    let rows = min(Double(results.count), Self.maxVisibleRows)
+    let height = CGFloat(rows) * (Self.rowHeight + Self.rowSpacing) - Self.rowSpacing
+    return ScrollViewReader { proxy in
+      ScrollView {
+        VStack(spacing: Self.rowSpacing) {
+          ForEach(results) { app in
+            LauncherRow(
+              app: app, toggle: state.switches[app.id], selected: app.id == selectedID,
+              open: { open(app) }
+            )
+            .frame(height: Self.rowHeight)
+            .onHover { if $0 { search.selection = app.id } }
+            .id(app.id)
+          }
         }
       }
-      .frame(height: 22)
-      .animation(.easeOut(duration: 0.12), value: hovering)
+      .scrollIndicators(.never)
+      .frame(height: height)
+      .onChange(of: search.keyboardMoves) { _, _ in
+        if let id = search.selection { proxy.scrollTo(id) }
+      }
+    }
+    .card(padding: 5)
+  }
+
+  private func empty(_ title: LocalizedStringKey, _ hint: LocalizedStringKey) -> some View {
+    VStack(spacing: 6) {
+      Text(title).font(.callout.weight(.semibold))
+      Text(hint)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
     }
     .frame(maxWidth: .infinity)
-    .padding(.vertical, 8)
-    .contentShape(Rectangle())
-    .hoverHighlight(cornerRadius: 12)
-    .onHover { hover.value = $0 }
-    .onTapGesture(perform: open)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isButton)
-    .help(toggle?.error ?? "")
+    .padding(.vertical, 18)
+    .card()
   }
 
-  private var icon: some View {
-    Image(systemName: app.symbol)
-      .font(.system(size: 23, weight: .medium))
-      .foregroundStyle(.white)
-      .frame(width: 54, height: 54)
-      .background(
-        LinearGradient(
-          colors: [app.tint.opacity(0.95), app.tint.opacity(0.7)], startPoint: .top, endPoint: .bottom),
-        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
-      )
-      .shadow(color: app.tint.opacity(0.35), radius: 5, y: 2)
-      .overlay(alignment: .topTrailing) { badge.offset(x: 4, y: -4) }
+  private func move(_ step: Int) {
+    let ids = results.map(\.id)
+    guard let current = selectedID, let i = ids.firstIndex(of: current) else { return }
+    search.selection = ids[(i + step + ids.count) % ids.count]
+    search.keyboardMoves += 1
   }
 
-  /// A small dot on the icon: green while the app's service is running, red if it couldn't start.
-  @ViewBuilder private var badge: some View {
-    if app.service, running || toggle?.error != nil {
-      Circle()
-        .fill(toggle?.error != nil ? KitbagUI.danger : KitbagUI.success)
-        .frame(width: 12, height: 12)
-        .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-        .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
-    }
+  private func openSelected() {
+    if let app = results.first(where: { $0.id == selectedID }) { open(app) }
   }
 
-  private var toolbar: some View {
-    HStack(spacing: 2) {
-      if running {
-        tool("stop.fill", tint: KitbagUI.danger, help: "Stop", action: stop)
-      }
-      if app.id == "dictation" {
-        tool("clock.arrow.circlepath", tint: .secondary, help: "History", action: openHistory)
-      }
-      tool("gearshape.fill", tint: .secondary, help: "Settings", action: openSettings)
-    }
-    .padding(.horizontal, 3)
-    .frame(height: 22)
-    .background(.regularMaterial, in: Capsule())
-    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-  }
-
-  private func tool(
-    _ symbol: String, tint: Color, help: LocalizedStringKey, action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(tint)
-        .frame(width: 24, height: 20)
-        .contentShape(Capsule())
-    }
-    .buttonStyle(PressableStyle())
-    .hoverHighlight(cornerRadius: 10, tint: tint)
-    .help(help)
-  }
-
-  /// Dictation is a switch (click to turn on or off); the rest open straight away, starting
-  /// themselves first if they weren't running.
-  private func open() {
-    if app.id == "dictation", let toggle {
-      toggle.set(!toggle.isOn)
+  /// Switch-type apps flip on or off; the rest open their window, starting first if needed.
+  private func open(_ app: LauncherEntry) {
+    if app.isSwitch {
+      if let toggle = state.switches[app.id] { toggle.set(!toggle.isOn) }
     } else {
       NotificationCenter.default.post(name: .kitbagOpenPopup, object: app.id)
     }
   }
+}
 
-  private func stop() { toggle?.set(false) }
+@MainActor private final class LauncherSearch: ObservableObject {
+  @Published var query = ""
+  @Published var selection: String?
+  /// Counts arrow-key moves, so only those scroll the list (not the pointer).
+  @Published var keyboardMoves = 0
+}
 
-  private func openHistory() {
-    NotificationCenter.default.post(name: .kitbagOpenHistory, object: app.id)
+/// Icon, name and what it does (or what it is doing), then the app's options on the right.
+private struct LauncherRow: View {
+  let app: LauncherEntry
+  let toggle: ToolSwitch?
+  let selected: Bool
+  let open: () -> Void
+
+  private var running: Bool { app.service && toggle?.isOn == true }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      // The left part opens the app; the controls on the right do their own thing.
+      Button(action: open) {
+        HStack(spacing: 10) {
+          icon
+          VStack(alignment: .leading, spacing: 1) {
+            Text(app.name).font(.callout.weight(.medium)).lineLimit(1)
+            subtitle.font(.caption).lineLimit(1)
+          }
+          Spacer(minLength: 4)
+        }
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(PressableStyle())
+      controls
+    }
+    .padding(.horizontal, 7)
+    .background(
+      Color.primary.opacity(selected ? 0.075 : 0),
+      in: RoundedRectangle(cornerRadius: KitbagUI.innerRadius, style: .continuous))
   }
 
-  private func openSettings() {
-    NotificationCenter.default.post(name: .kitbagOpenSettings, object: app.id)
+  private var icon: some View {
+    Image(systemName: app.symbol)
+      .font(.system(size: 14, weight: .medium))
+      .foregroundStyle(.white)
+      .frame(width: 30, height: 30)
+      .background(app.tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+  }
+
+  @ViewBuilder private var subtitle: some View {
+    if let error = toggle?.error {
+      Text(error).foregroundStyle(KitbagUI.danger).help(error)
+    } else if running, let detail = toggle?.detail {
+      detail().foregroundStyle(KitbagUI.success)
+    } else if running {
+      Text("Running").foregroundStyle(KitbagUI.success)
+    } else {
+      Text(app.summary).foregroundStyle(.secondary)
+    }
+  }
+
+  private var controls: some View {
+    HStack(spacing: 2) {
+      if running && !app.isSwitch {
+        action("stop.fill", tint: KitbagUI.danger, help: "Stop") { toggle?.set(false) }
+      }
+      if app.id == "dictation" {
+        action("clock.arrow.circlepath", help: "History") {
+          NotificationCenter.default.post(name: .kitbagOpenHistory, object: app.id)
+        }
+      }
+      if app.hasSettings {
+        action("gearshape", help: "Settings") {
+          NotificationCenter.default.post(name: .kitbagOpenSettings, object: app.id)
+        }
+      }
+      if let toggle, let accessory = toggle.accessory {
+        accessory(toggle.isOn, toggle.set)
+          .frame(width: 26, height: 24)
+      }
+      // One fixed-width slot at the end, so switches and arrows line up down the list.
+      Group {
+        if app.isSwitch {
+          Toggle(
+            app.name,
+            isOn: Binding(get: { toggle?.isOn == true }, set: { toggle?.set($0) })
+          )
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.mini)
+        } else {
+          action("arrow.up.forward", help: "Open", action: open)
+        }
+      }
+      .frame(width: 34, alignment: .trailing)
+    }
+  }
+
+  private func action(
+    _ symbol: String, tint: Color = .secondary, help: LocalizedStringKey,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(tint)
+        .frame(width: 26, height: 24)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(PressableStyle())
+    .hoverHighlight(cornerRadius: 6)
+    .help(help)
+    .accessibilityLabel(help)
   }
 }

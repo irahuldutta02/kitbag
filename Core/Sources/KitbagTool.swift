@@ -12,6 +12,9 @@ public protocol KitbagTool: AnyObject {
   /// Built only when the menu is shown.
   func makeMenuView() -> AnyView
   func makeSettingsView() -> AnyView?
+  /// Prepares a switched-off app to show its Settings page: no shortcuts, servers or other services.
+  /// Called instead of `start`, never as well as it.
+  func startForSettings()
   /// True if the tool's tab should be offered while files are being dragged over the menu icon.
   var acceptsFileDrops: Bool { get }
   /// Ways this tool offers to send files somewhere (for example another app). The manager passes
@@ -29,6 +32,9 @@ public protocol KitbagTool: AnyObject {
   var backupSections: [BackupSection] { get }
 }
 
+/// An extra control a tool puts on its Apps row. It gets whether the tool is on, and its switch.
+public typealias ToolRowAccessory = @MainActor (Bool, @escaping @MainActor (Bool) -> Void) -> AnyView
+
 /// A tool's on/off switch, offered to the Apps tab so it can sit next to the other apps.
 public struct ToolSwitch: Identifiable {
   public let id: String
@@ -40,10 +46,16 @@ public struct ToolSwitch: Identifiable {
   /// Why the tool couldn't start, if it failed.
   public let error: String?
   public let set: @MainActor (Bool) -> Void
+  /// The tool's own second line and extra control for its Apps row, if it has them.
+  public let detail: (@MainActor () -> AnyView)?
+  public let accessory: ToolRowAccessory?
   public init(
     id: String, name: LocalizedStringKey, symbol: String, category: String? = nil,
-    isOn: Bool, error: String?, set: @escaping @MainActor (Bool) -> Void
+    isOn: Bool, error: String?, detail: (@MainActor () -> AnyView)? = nil,
+    accessory: ToolRowAccessory? = nil, set: @escaping @MainActor (Bool) -> Void
   ) {
+    self.detail = detail
+    self.accessory = accessory
     self.id = id
     self.name = name
     self.symbol = symbol
@@ -113,6 +125,7 @@ extension KitbagTool {
   public var backupSections: [BackupSection] { [] }
   public func menuVisibilityChanged(_ visible: Bool) {}
   public func makeSettingsView() -> AnyView? { nil }
+  public func startForSettings() {}
 }
 
 /// Cheap, static description of a tool. The tool itself is created lazily via `make`.
@@ -140,6 +153,10 @@ public struct ToolDescriptor: Identifiable {
   /// True if opening the popup shows the tool's own window (`openWindow`) instead of the standard
   /// small panel around its menu view.
   public let ownsWindow: Bool
+  /// Shown on the Apps row while the tool is on, in place of its description.
+  public let rowDetail: (@MainActor () -> AnyView)?
+  /// An extra control on the Apps row, shown whether the tool is on or off.
+  public let rowAccessory: ToolRowAccessory?
   public let make: @MainActor () -> any KitbagTool
 
   public init(
@@ -147,6 +164,7 @@ public struct ToolDescriptor: Identifiable {
     customIcon: (@MainActor () -> AnyView)? = nil, requiresApp: String? = nil, brewCask: String? = nil,
     showsTab: Bool = true, showsMenuTab: Bool = true, listedInApps: Bool = false,
     appsCategory: String? = nil, popsOut: Bool = false, ownsWindow: Bool = false,
+    rowDetail: (@MainActor () -> AnyView)? = nil, rowAccessory: ToolRowAccessory? = nil,
     make: @escaping @MainActor () -> any KitbagTool
   ) {
     self.customIcon = customIcon
@@ -158,6 +176,8 @@ public struct ToolDescriptor: Identifiable {
     self.appsCategory = appsCategory
     self.popsOut = popsOut
     self.ownsWindow = ownsWindow
+    self.rowDetail = rowDetail
+    self.rowAccessory = rowAccessory
     self.id = id
     self.name = name
     self.symbol = symbol

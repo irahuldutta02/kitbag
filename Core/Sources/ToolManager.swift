@@ -98,6 +98,13 @@ public final class ToolManager: ObservableObject {
     objectWillChange.send()
   }
 
+  /// Switches a tool on as part of starting the app: nothing the person did, so no prompts.
+  public func startQuietly(_ id: String) {
+    guard let d = descriptors.first(where: { $0.id == id }) else { return }
+    defaults.set(true, forKey: key(id))
+    if isAvailable(d) { activate(d) }
+  }
+
   public func setEnabled(_ id: String, _ on: Bool) {
     guard let d = descriptors.first(where: { $0.id == id }) else { return }
     defaults.set(on, forKey: key(id))
@@ -139,6 +146,7 @@ public final class ToolManager: ObservableObject {
       ToolSwitch(
         id: d.id, name: d.name, symbol: d.symbol, category: d.appsCategory,
         isOn: isEnabled(d.id) && isAvailable(d), error: errors[d.id],
+        detail: d.rowDetail, accessory: d.rowAccessory,
         set: { [weak self] on in self?.setEnabled(d.id, on) })
     }
     for tool in active.values { tool.receiveToolSwitches(switches) }

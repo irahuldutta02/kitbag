@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import KitbagCore
 import SwiftUI
 
@@ -73,10 +72,6 @@ final class AppsModel: ObservableObject {
     ManagedApp(id: "finetune", name: "FineTune", bundleID: "com.finetuneapp.FineTune", category: .audio),
   ]
 
-  static let defaultShortcut = KeyShortcut(
-    keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey), label: "A")
-  private static let shortcutPrefix = "kitbag.apps.shortcut"
-
   @Published private(set) var running: Set<String> = []
   @Published private(set) var busy: Set<String> = []
   @Published private(set) var installed: Set<String> = []
@@ -85,14 +80,7 @@ final class AppsModel: ObservableObject {
   @Published private(set) var hidden: Set<String>
   /// Background apps the user wants to see the window of (turns the keep-out-of-the-way off).
   @Published private(set) var windowAllowed: Set<String>
-  /// The key combination that opens the Apps tab anywhere; `nil` when turned off.
-  @Published private(set) var shortcut: KeyShortcut?
-  /// False if another app already owns the shortcut.
-  @Published private(set) var shortcutWorks = true
-
   private let defaults: UserDefaults
-  private let hotKey = GlobalHotKey()
-  private var hotKeyEnabled = false
 
   /// Only apps that are installed and not hidden; anything missing is listed in Settings instead.
   var visible: [ManagedApp] { Self.catalog.filter { installed.contains($0.id) && !hidden.contains($0.id) } }
@@ -137,18 +125,9 @@ final class AppsModel: ObservableObject {
     hidden = Set(defaults.stringArray(forKey: "kitbag.apps.hidden") ?? [])
     windowAllowed = Set(defaults.stringArray(forKey: "kitbag.apps.windowAllowed") ?? [])
     guarded = Set(defaults.stringArray(forKey: "kitbag.apps.guarded") ?? [])
-    shortcut = KeyShortcut.load(
-      from: defaults, prefix: Self.shortcutPrefix, default: Self.defaultShortcut)
   }
 
-  func observe(registerHotKey: Bool = true) {
-    if registerHotKey && !hotKeyEnabled {
-      hotKeyEnabled = true
-      hotKey.onPress = {
-        NotificationCenter.default.post(name: .kitbagOpenTab, object: "apps")
-      }
-      registerShortcut()
-    }
+  func observe() {
     guard observers.isEmpty else { return }
     let ws = NSWorkspace.shared.notificationCenter
     for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -165,47 +144,10 @@ final class AppsModel: ObservableObject {
   }
 
   func stopObserving() {
-    hotKey.unregister()
-    hotKeyEnabled = false
     guardTasks.values.forEach { $0.cancel() }
     guardTasks = [:]
     observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     observers = []
-  }
-
-  // MARK: Shortcut
-
-  private func registerShortcut() {
-    guard let s = shortcut else {
-      hotKey.unregister()
-      shortcutWorks = true
-      return
-    }
-    shortcutWorks = hotKey.register(keyCode: s.keyCode, modifiers: s.modifiers)
-  }
-
-  /// Switches to a new shortcut (or turns it off with `nil`). If another app already owns it,
-  /// the old one stays and this returns false.
-  @discardableResult
-  func setShortcut(_ new: KeyShortcut?) -> Bool {
-    if hotKeyEnabled, let new {
-      guard hotKey.register(keyCode: new.keyCode, modifiers: new.modifiers) else {
-        if let old = shortcut { hotKey.register(keyCode: old.keyCode, modifiers: old.modifiers) }
-        return false
-      }
-    } else if hotKeyEnabled {
-      hotKey.unregister()
-    }
-    shortcut = new
-    shortcutWorks = true
-    KeyShortcut.save(new, to: defaults, prefix: Self.shortcutPrefix)
-    return true
-  }
-
-  /// While a new shortcut is being typed, the current one must not fire.
-  func pauseHotKey(_ pause: Bool) {
-    guard hotKeyEnabled else { return }
-    if pause { hotKey.unregister() } else { registerShortcut() }
   }
 
   func url(_ app: ManagedApp) -> URL? {

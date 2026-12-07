@@ -51,10 +51,6 @@ struct WelcomePage: View {
             .textCase(nil)
         }
       }
-    } footer: {
-      Text(
-        "All optional. Each one is used only by the apps named above, and you can change them any time in System Settings ▸ Privacy & Security. Nothing is recorded or sent anywhere."
-      )
     }
     .onAppear { center.startWatching() }
     .onDisappear { center.stopWatching() }

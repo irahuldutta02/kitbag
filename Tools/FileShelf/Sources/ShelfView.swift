@@ -26,7 +26,6 @@ struct ShelfView: View {
                   model.dropTargeted ? Color.accentColor : Color.accentColor.opacity(0.85)
                 )
                 .scaleEffect(model.dropTargeted ? 1.1 : 1)
-                .animation(.spring(response: 0.25, dampingFraction: 0.7), value: model.dropTargeted)
             }
             VStack(spacing: 2) {
               Text(model.dropTargeted ? "Release to add to shelf" : "Drop files or folders here")
@@ -71,7 +70,7 @@ struct ShelfView: View {
 
             HStack(spacing: 6) {
               Button {
-                withAnimation(.easeInOut(duration: 0.16)) { model.listExpanded.toggle() }
+                model.listExpanded.toggle()
               } label: {
                 HStack(spacing: 4) {
                   Text(footer).font(.caption.weight(.semibold))
@@ -117,7 +116,6 @@ struct ShelfView: View {
             if model.listExpanded {
               Divider().opacity(0.45)
               ItemList(model: model)
-                .transition(.opacity.combined(with: .move(edge: .top)))
             }
           }
         }
@@ -139,7 +137,6 @@ struct ShelfView: View {
             )
           )
       )
-      .animation(.easeOut(duration: 0.15), value: model.dropTargeted)
 
       if !model.items.isEmpty,
         !model.convertFormats.isEmpty || model.converting != nil || model.pendingConvert != nil
@@ -237,9 +234,7 @@ private struct ModeSwitch: View {
   {
     let on = mode == value
     return Button {
-      withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-        mode = value
-      }
+      mode = value
     } label: {
       Label(title, systemImage: symbol)
         .font(.caption.weight(.semibold))
@@ -413,7 +408,6 @@ private struct SenderRow: View {
     } isTargeted: {
       model.targetedSender = $0 ? sender.id : nil
     }
-    .animation(.easeOut(duration: 0.16), value: canSend)
   }
 }
 
@@ -470,7 +464,6 @@ private struct ConvertRow: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .card(padding: 11)
-    .animation(.easeOut(duration: 0.16), value: model.pendingConvert)
   }
 
   // MARK: Step 1: pick a format

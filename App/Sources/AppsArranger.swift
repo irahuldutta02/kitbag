@@ -1,30 +1,32 @@
+import AppKit
 import KitbagCore
 import SwiftUI
 
-/// The Apps page: every Kitbag app in one list. The switch decides whether the app shows in the
-/// Apps tab, the arrows set its place, and Settings opens that app's own page.
+/// The Apps page: every Kitbag app in one list. Drag a row to set its place, the switch decides
+/// whether the app shows in the Apps tab, and Settings opens that app's own page.
 struct AppsArranger: View {
   @ObservedObject var layout: LauncherLayout
   @ObservedObject var nav: SettingsNav
+  @StateObject private var drag = RowDrag()
 
   var body: some View {
-    let apps = layout.all
     Section {
-      ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
-        row(app, isFirst: index == 0, isLast: index == apps.count - 1)
-      }
+      ForEach(layout.all) { app in row(app) }
     } header: {
       Text("Apps in the Apps tab")
-    } footer: {
-      Text("Turn an app off to hide it from the Apps tab. Use the arrows to set the order.")
     }
   }
 
-  private func row(_ app: LauncherEntry, isFirst: Bool, isLast: Bool) -> some View {
+  private func row(_ app: LauncherEntry) -> some View {
     HStack(spacing: 12) {
-      Look.tile(Image(systemName: app.symbol).font(.system(size: 13, weight: .medium)), app.tint, size: 28)
-      Text(app.name).font(.callout.weight(.medium))
-      Spacer(minLength: 8)
+      // Everything left of the controls picks the row up.
+      HStack(spacing: 12) {
+        grip
+        Look.tile(Image(systemName: app.symbol).font(.system(size: 13, weight: .medium)), app.tint, size: 28)
+        Text(app.name).font(.callout.weight(.medium))
+        Spacer(minLength: 8)
+      }
+      .overlay(DragArea(id: app.id, drag: drag, layout: layout))
       if app.hasSettings {
         Button {
           nav.page = app.id
@@ -34,28 +36,90 @@ struct AppsArranger: View {
         }
         .controlSize(.small)
       }
-      HStack(spacing: 2) {
-        arrow("chevron.up", disabled: isFirst) { layout.move(app.id, by: -1) }
-        arrow("chevron.down", disabled: isLast) { layout.move(app.id, by: 1) }
-      }
       Toggle("Show in Apps", isOn: Binding(
         get: { layout.isVisible(app.id) }, set: { layout.setVisible(app.id, $0) }))
         .labelsHidden()
         .toggleStyle(.switch)
     }
     .padding(.vertical, 2)
+    .opacity(drag.id == app.id ? 0.45 : 1)
+    .accessibilityAction(named: "Move up") { layout.move(app.id, by: -1) }
+    .accessibilityAction(named: "Move down") { layout.move(app.id, by: 1) }
   }
 
-  private func arrow(_ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 10, weight: .bold))
-        .frame(width: 22, height: 22)
-        .contentShape(Rectangle())
+  /// Six dots, the usual sign that a row can be dragged.
+  private var grip: some View {
+    HStack(spacing: 2.5) {
+      ForEach(0..<2, id: \.self) { _ in
+        VStack(spacing: 2.5) {
+          ForEach(0..<3, id: \.self) { _ in Circle().frame(width: 2.5, height: 2.5) }
+        }
+      }
     }
-    .buttonStyle(.plain)
-    .foregroundStyle(disabled ? Color.secondary.opacity(0.4) : Color.secondary)
-    .disabled(disabled)
+    .foregroundStyle(.tertiary)
+    .accessibilityHidden(true)
+  }
+}
+
+/// The row being dragged, and where every row's drag area is.
+@MainActor
+final class RowDrag: ObservableObject {
+  @Published var id: String?
+  let areas = NSMapTable<NSString, NSView>.strongToWeakObjects()
+
+  /// The app whose row is level with this point in the window.
+  func app(at point: NSPoint) -> String? {
+    let ids = areas.keyEnumerator().allObjects.compactMap { $0 as? NSString }
+    return ids.first { id in
+      guard let view = areas.object(forKey: id), view.window != nil else { return false }
+      let frame = view.convert(view.bounds, to: nil)
+      return point.y >= frame.minY && point.y <= frame.maxY
+    } as String?
+  }
+}
+
+/// An AppKit view, because the window moves when its background is dragged: this one opts out.
+private struct DragArea: NSViewRepresentable {
+  let id: String
+  let drag: RowDrag
+  let layout: LauncherLayout
+
+  func makeNSView(context: Context) -> Area { Area() }
+
+  func updateNSView(_ view: Area, context: Context) {
+    view.id = id
+    view.drag = drag
+    view.layout = layout
+    drag.areas.setObject(view, forKey: id as NSString)
+  }
+
+  final class Area: NSView {
+    var id = ""
+    var drag: RowDrag?
+    var layout: LauncherLayout?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func mouseDown(with event: NSEvent) {}  // claims the drag that follows
+
+    override func mouseDragged(with event: NSEvent) {
+      guard let drag, let layout else { return }
+      if drag.id == nil {
+        drag.id = id
+        NSCursor.closedHand.push()
+      }
+      guard let target = drag.app(at: event.locationInWindow), target != id,
+        let index = layout.order.firstIndex(of: target)
+      else { return }
+      layout.move(id, to: index)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      guard drag?.id != nil else { return }
+      drag?.id = nil
+      NSCursor.pop()
+    }
   }
 }
 

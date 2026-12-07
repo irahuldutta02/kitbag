@@ -4,7 +4,7 @@ import ApplicationServices
 /// Finds where the text cursor is in the app in front, so the pop-up can open right under it.
 /// Uses the Accessibility API; apps that don't report it (or no permission) give nil.
 @MainActor
-enum CaretLocator {
+public enum CaretLocator {
   /// Never wait long for a busy app: the pop-up must open at once.
   private static let timeout: Float = 0.15
   private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
@@ -12,7 +12,7 @@ enum CaretLocator {
   private static var asked: Set<pid_t> = []
 
   /// The text cursor (or, failing that, the small text field being typed in) in AppKit screen coordinates.
-  static func caretRect() -> NSRect? {
+  public static func caretRect() -> NSRect? {
     guard AXIsProcessTrusted() else { return nil }
     let found = locate()
     // Chromium and Electron apps keep their text hidden from Accessibility until asked. Ask once,
@@ -46,7 +46,7 @@ enum CaretLocator {
   }
 
   /// Accessibility measures from the top-left of the main screen; AppKit from its bottom-left.
-  static func flip(_ r: CGRect, primaryHeight: CGFloat) -> NSRect {
+  public nonisolated static func flip(_ r: CGRect, primaryHeight: CGFloat) -> NSRect {
     NSRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
   }
 

@@ -55,6 +55,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     panel.isFloatingPanel = true
+    panel.animationBehavior = .none
     panel.delegate = self
     panel.observePin()
 
@@ -70,7 +71,10 @@ final class ToolPopups: NSObject, NSWindowDelegate {
   }
 
   private static func width(_ id: String) -> CGFloat {
-    ["dictation": 380, "calculator": 280, "speedtest": 340, "mirror": 328, "portmanager": 400][id] ?? 320
+    [
+      "dictation": 380, "calculator": 280, "speedtest": 340, "mirror": 328, "portmanager": 400,
+      "typingpractice": 720, "snippets": 460,
+    ][id] ?? 320
   }
 
   func windowDidResignKey(_ notification: Notification) {
@@ -106,7 +110,7 @@ private struct PopupChrome: View {
         HStack(spacing: 8) {
           Spacer()
         Button {
-          withAnimation(.easeOut(duration: 0.15)) { pin.pinned.toggle() }
+          pin.pinned.toggle()
         } label: {
           HStack(spacing: 4) {
             Image(systemName: pin.pinned ? "pin.fill" : "pin")
@@ -142,6 +146,7 @@ private struct PopupChrome: View {
     .overlay(alignment: .top) {  // hairline under the header
       Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 0.5).offset(y: 30)
     }
+    .background { GlassTint().ignoresSafeArea() }  // follows Settings ▸ Surface translucency
     .ignoresSafeArea(.container, edges: .top)  // header sits in the title bar row
   }
 }

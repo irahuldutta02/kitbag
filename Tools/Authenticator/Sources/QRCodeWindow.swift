@@ -1,4 +1,5 @@
 import AppKit
+import KitbagCore
 import CoreImage
 import SwiftUI
 
@@ -26,11 +27,7 @@ enum QRCodeWindow {
     let w =
       window
       ?? {
-        let w = NSWindow(
-          contentRect: NSRect(x: 0, y: 0, width: 360, height: 600), styleMask: [.titled, .closable],
-          backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false
-        w.followActiveSpace()
+        let w = FloatingWindow(size: NSSize(width: 360, height: 600), style: [.titled, .closable])
         w.center()
         window = w
         return w
@@ -38,7 +35,6 @@ enum QRCodeWindow {
     w.title = String(localized: "Scan to Add Elsewhere")
     w.contentViewController = host
     w.setContentSize(NSSize(width: 360, height: 600))
-    NSApp.activate(ignoringOtherApps: true)
     w.makeKeyAndOrderFront(nil)
   }
 
@@ -77,12 +73,8 @@ private struct QRCodeView: View {
               .font(.system(size: 26, weight: .semibold, design: .monospaced))
             CountdownRing(remaining: entry.remaining(at: ctx.date), period: entry.period)
           }
-          Text("Code here now. After adding the account, check the other app shows the same code.")
-            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
       }
-      Text("In the other authenticator app choose Add account ▸ Scan QR code, then point it at this window.")
-        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
       if entry.kind == .steam {
         Label("Steam Guard codes only work in apps that support Steam.", systemImage: "info.circle")
           .font(.caption).foregroundStyle(.secondary)

@@ -28,9 +28,7 @@ struct MonitorView: View {
             warn: s.cpu > 0.9,
             selected: model.expanded == .cpu
           ) {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-              model.toggle(.cpu)
-            }
+            model.toggle(.cpu)
           }
           RingTile(
             title: "Memory",
@@ -41,9 +39,7 @@ struct MonitorView: View {
             warn: memory > 0.9,
             selected: model.expanded == .memory
           ) {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-              model.toggle(.memory)
-            }
+            model.toggle(.memory)
           }
           RingTile(
             title: "Storage",
@@ -53,13 +49,17 @@ struct MonitorView: View {
             tint: .orange,
             warn: storageUsed > 0.9,
             selected: false,
-            action: nil
-          )
+            corner: "arrow.up.forward",
+            help: "Open Storage settings"
+          ) {
+            // macOS's own Storage page (System Settings ▸ General ▸ Storage).
+            NSWorkspace.shared.open(
+              URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
+          }
         }
 
         if model.expanded != nil {
           ProcessList(model: model)
-            .transition(.opacity.combined(with: .move(edge: .top)))
         }
 
         // Compact 2-column network throughput card
@@ -125,7 +125,10 @@ private struct RingTile: View {
   let tint: Color
   let warn: Bool
   let selected: Bool
-  let action: (() -> Void)?
+  /// Replaces the expand chevron and its tooltip on tiles that open something else.
+  var corner: String? = nil
+  var help: LocalizedStringKey? = nil
+  let action: () -> Void
 
   private var color: Color { warn ? KitbagUI.danger : tint }
 
@@ -137,10 +140,8 @@ private struct RingTile: View {
           .trim(from: 0, to: min(max(fraction, 0), 1))
           .stroke(color.gradient, style: StrokeStyle(lineWidth: 6.5, lineCap: .round))
           .rotationEffect(.degrees(-90))
-          .animation(.easeOut(duration: 0.35), value: fraction)
         Text(percent(fraction))
           .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
-          .contentTransition(.numericText())
       }
       .frame(width: 54, height: 54)
 
@@ -165,26 +166,20 @@ private struct RingTile: View {
       borderWidth: 1.5
     )
     .overlay(alignment: .topTrailing) {
-      if action != nil {
-        Image(systemName: selected ? "chevron.up" : "chevron.down")
-          .font(.system(size: 8.5, weight: .bold))
-          .foregroundStyle(selected ? color : .secondary)
-          .padding(7)
-      }
+      Image(systemName: corner ?? (selected ? "chevron.up" : "chevron.down"))
+        .font(.system(size: 8.5, weight: .bold))
+        .foregroundStyle(selected ? color : .secondary)
+        .padding(7)
     }
-    .hoverHighlight(cornerRadius: KitbagUI.cardRadius, tint: action != nil ? color : nil)
+    .hoverHighlight(cornerRadius: KitbagUI.cardRadius, tint: color)
     .contentShape(RoundedRectangle(cornerRadius: KitbagUI.cardRadius, style: .continuous))
     .accessibilityElement(children: .combine)
   }
 
   var body: some View {
-    if let action {
-      Button(action: action) { content }
-        .buttonStyle(PressableStyle())
-        .help(selected ? "Hide process breakdown" : "Show top processes")
-    } else {
-      content
-    }
+    Button(action: action) { content }
+      .buttonStyle(PressableStyle())
+      .help(help ?? (selected ? "Hide process breakdown" : "Show top processes"))
   }
 }
 
@@ -259,7 +254,6 @@ private struct BatteryCard: View {
           Capsule()
             .fill(barColor.gradient)
             .frame(width: max(6, geo.size.width * min(max(battery.percent, 0), 1)))
-            .animation(.easeOut(duration: 0.3), value: battery.percent)
         }
       }
       .frame(height: 6)

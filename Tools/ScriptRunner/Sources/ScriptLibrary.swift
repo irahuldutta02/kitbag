@@ -72,6 +72,44 @@ enum ScriptLibrary {
   static let maxScripts = 500
   static let maxFileSize = 2_000_000
 
+  /// The scripts and their paths inside the folder, for a backup.
+  static func export(_ folder: URL) throws -> Data {
+    var files: [String: Data] = [:]
+    for script in scan(folder) {
+      if let data = try? Data(contentsOf: script.url), data.count <= maxFileSize {
+        files[script.relativePath] = data
+      }
+    }
+    return try PropertyListEncoder().encode(files)
+  }
+
+  /// Writes back the scripts that aren't there; existing files are never changed. If the folder
+  /// can't be made (it came from another Mac), ~/Scripts is used. Returns how many were written.
+  @MainActor static func restore(_ data: Data, to folder: URL) throws -> Int {
+    let files = try PropertyListDecoder().decode([String: Data].self, from: data)
+    guard !files.isEmpty else { return 0 }
+    let fm = FileManager.default
+    var root = folder
+    if (try? fm.createDirectory(at: root, withIntermediateDirectories: true)) == nil {
+      root = ScriptRunnerModel.defaultFolder
+    }
+    var written = 0
+    for (path, contents) in files {
+      let parts = path.split(separator: "/")
+      // Only script files, and never outside the folder.
+      guard !path.hasPrefix("/"), !parts.contains(".."),
+        ScriptLanguage(fileExtension: (path as NSString).pathExtension) != nil
+      else { continue }
+      let target = root.appendingPathComponent(path)
+      guard !fm.fileExists(atPath: target.path) else { continue }
+      try fm.createDirectory(
+        at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try contents.write(to: target)
+      written += 1
+    }
+    return written
+  }
+
   /// Every Python and JavaScript file in `folder` and its subfolders, sorted by path. Limited in
   /// depth and number, so choosing a huge folder by mistake stays quick.
   static func scan(_ folder: URL) -> [ScriptFile] {

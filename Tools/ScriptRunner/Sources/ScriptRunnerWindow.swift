@@ -39,6 +39,7 @@ final class ScriptWindowController: NSObject, NSWindowDelegate {
       w.level = .floating  // above full-screen apps
       w.isFloatingPanel = true
       w.hidesOnDeactivate = false
+      w.animationBehavior = .none
     }
     model.refresh()
     // Opens on the screen and Space you are looking at, even a full-screen one. Not activating

@@ -88,7 +88,6 @@ private struct HoverHighlight: ViewModifier {
   let tint: Color?
   @StateObject private var hover = UIBox(false)
   @Environment(\.colorScheme) private var scheme
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     let hovering = hover.value
@@ -107,7 +106,6 @@ private struct HoverHighlight: ViewModifier {
         }
       }
       .onHover { hover.value = $0 }
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
   }
 }
 
@@ -127,6 +125,7 @@ public struct SearchFieldBar: View {
   @Binding var text: String
   let autoFocus: Bool
   let onSubmit: (() -> Void)?
+  let onMove: ((Int) -> Void)?
   @Environment(\.colorScheme) private var scheme
 
   public init(
@@ -134,8 +133,10 @@ public struct SearchFieldBar: View {
     text: Binding<String>,
     autoFocus: Bool = false,
     plainPlaceholder: String? = nil,
-    onSubmit: (() -> Void)? = nil
+    onSubmit: (() -> Void)? = nil,
+    onMove: ((Int) -> Void)? = nil
   ) {
+    self.onMove = onMove
     self.placeholder = placeholder
     self.plainPlaceholder = plainPlaceholder
     self._text = text
@@ -152,7 +153,8 @@ public struct SearchFieldBar: View {
         AutoFocusSearchField(
           placeholder: plainPlaceholder ?? "",
           text: $text,
-          onSubmit: onSubmit
+          onSubmit: onSubmit,
+          onMove: onMove
         )
       } else {
         TextField(placeholder, text: $text)
@@ -195,6 +197,7 @@ private struct AutoFocusSearchField: NSViewRepresentable {
   let placeholder: String
   @Binding var text: String
   let onSubmit: (() -> Void)?
+  let onMove: ((Int) -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -291,6 +294,13 @@ private struct AutoFocusSearchField: NSViewRepresentable {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector)
       -> Bool
     {
+      if let move = parent.onMove,
+        commandSelector == #selector(NSResponder.moveUp(_:))
+          || commandSelector == #selector(NSResponder.moveDown(_:))
+      {
+        move(commandSelector == #selector(NSResponder.moveUp(_:)) ? -1 : 1)
+        return true
+      }
       if commandSelector == #selector(NSResponder.insertNewline(_:)) {
         parent.onSubmit?()
         return true

@@ -121,6 +121,7 @@ public enum Shell {
     a.alertStyle = .warning
     a.addButton(withTitle: action)
     a.addButton(withTitle: String(localized: "Cancel"))
+    a.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]  // opens where you are
     NSApp.activate(ignoringOtherApps: true)
     return a.runModal() == .alertFirstButtonReturn
   }

@@ -7,13 +7,6 @@ struct AppsView: View {
   var body: some View {
     let groups = model.groupedVisible
     VStack(spacing: 8) {
-      if model.shortcut != nil, !model.shortcutWorks {
-        Label("Shortcut is taken by another app.", systemImage: "exclamationmark.triangle.fill")
-          .font(.caption)
-          .foregroundStyle(KitbagUI.warning)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-
       if groups.isEmpty {
         VStack(spacing: 8) {
           Image(systemName: "square.grid.2x2")
@@ -52,17 +45,6 @@ struct AppsView: View {
           .font(.caption)
           .foregroundStyle(KitbagUI.danger)
       }
-
-      if let s = model.shortcut {
-        HStack(spacing: 6) {
-          Text("Open Quick Toggle")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          Spacer()
-          KeycapBadge(s.display)
-        }
-        .padding(.horizontal, 4)
-      }
     }
   }
 
@@ -91,25 +73,11 @@ struct AppsView: View {
   }
 }
 
-/// Pick which apps the Apps tab lists, configure its global shortcut, and open macOS's menu bar list.
+/// Pick which apps the Apps tab lists, and open macOS's menu bar list.
 struct AppsSettingsView: View {
   @ObservedObject var model: AppsModel
 
   var body: some View {
-    Section {
-      ShortcutRecorderRow(
-        "Open Quick Toggle",
-        current: model.shortcut,
-        defaultShortcut: AppsModel.defaultShortcut,
-        onPause: { model.pauseHotKey($0) },
-        onSet: { model.setShortcut($0) }
-      )
-    } header: {
-      Text("Shortcut")
-    } footer: {
-      Text("Press it anywhere to open Quick Toggle from the menu bar.")
-    }
-
     ForEach(AppCategory.allCases) { category in
       let apps = AppsModel.catalog.filter { $0.category == category }
       if !apps.isEmpty {

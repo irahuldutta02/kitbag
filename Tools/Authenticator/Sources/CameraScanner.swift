@@ -103,17 +103,13 @@ final class CameraScanner: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVC
 
   private func showWindow(session: AVCaptureSession) {
     let size = NSSize(width: 420, height: 380)
-    let w = NSWindow(
-      contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    let w = FloatingWindow(size: size, style: [.titled, .closable])
     w.title = "Scan QR Code"
-    w.isReleasedWhenClosed = false
-    w.level = .floating
     w.delegate = self
-    w.collectionBehavior = [.moveToActiveSpace]
 
     let preview = PreviewView(session: session)
     preview.translatesAutoresizingMaskIntoConstraints = false
-    let hint = NSTextField(wrappingLabelWithString: "Hold the QR code in front of the camera, close enough to fill most of the view. Turn the phone's brightness up and keep it steady. It's read on this Mac and nothing is recorded.")
+    let hint = NSTextField(wrappingLabelWithString: "Hold the QR code up to the camera.")
     hint.font = .systemFont(ofSize: 12)
     hint.textColor = .secondaryLabelColor
     hint.alignment = .center
@@ -137,7 +133,6 @@ final class CameraScanner: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVC
     ])
     w.contentView = content
     w.center()
-    NSApp.activate(ignoringOtherApps: true)
     w.makeKeyAndOrderFront(nil)
     window = w
   }

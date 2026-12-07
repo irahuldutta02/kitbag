@@ -25,7 +25,7 @@ public enum Permission: String, CaseIterable, Identifiable {
   public var purpose: LocalizedStringKey {
     switch self {
     case .accessibility:
-      return "Paste dictated text and clipboard items where you type, and keep companion app windows out of the way."
+      return "Paste dictated text and clipboard items where you type, lock the keyboard while you clean it, expand your snippets, and keep companion app windows out of the way."
     case .inputMonitoring: return "Hear the Globe (fn) key for Dictation, even when another app is in front."
     case .microphone: return "Dictation listens to your voice while you speak."
     case .speechRecognition: return "Dictation turns your speech into text with Apple's speech engine."

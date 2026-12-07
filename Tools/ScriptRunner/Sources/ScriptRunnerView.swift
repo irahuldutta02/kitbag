@@ -307,7 +307,7 @@ struct ScriptRunnerView: View {
           .padding(.leading, 8)
           .padding(.vertical, 6)
       } else {
-        Text("Press Run (⌘R) to start the script. Type here to answer its questions.")
+        Text("Press Run (⌘R) to start.")
           .font(.system(size: 11.5, design: .monospaced))
           .foregroundStyle(Color.white.opacity(0.45))
           .multilineTextAlignment(.center)

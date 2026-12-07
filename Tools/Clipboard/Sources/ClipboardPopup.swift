@@ -12,17 +12,6 @@ final class PopupState: ObservableObject {
   @Published var opened = 0
 }
 
-/// A panel that takes the keyboard without making Kitbag the active app, so the app you were
-/// typing in stays in front and receives the paste.
-private final class KeyPanel: NSPanel {
-  var onKey: ((NSEvent) -> Void)?
-  override var canBecomeKey: Bool { true }
-  override var canBecomeMain: Bool { false }
-  override func sendEvent(_ event: NSEvent) {
-    if event.type == .keyDown { onKey?(event) } else { super.sendEvent(event) }
-  }
-}
-
 /// The history pop-up that opens at the cursor. It is built once and reused, so it shows instantly.
 @MainActor
 final class ClipboardPopup {
@@ -31,7 +20,7 @@ final class ClipboardPopup {
 
   private unowned let model: ClipboardModel
   private let state = PopupState()
-  private var panel: KeyPanel?
+  private var panel: CursorPanel?
   private var clickMonitor: Any?
   private var resignObserver: NSObjectProtocol?
   /// What the pop-up hangs from while it is open: the text cursor, or the mouse pointer.
@@ -49,7 +38,7 @@ final class ClipboardPopup {
     state.query = ""
     state.selection = 0
     state.opened += 1
-    anchor = CaretLocator.caretRect() ?? NSRect(origin: NSEvent.mouseLocation, size: .zero)
+    anchor = CursorPopup.anchor()
     place()
     p.makeKeyAndOrderFront(nil)
     guard clickMonitor == nil else { return }
@@ -87,53 +76,15 @@ final class ClipboardPopup {
   }
 
   static func frame(anchor: NSRect, size: NSSize, screens: [NSRect]) -> NSRect {
-    let probe = NSPoint(x: anchor.minX, y: anchor.midY)
-    guard
-      let v = screens.first(where: { $0.insetBy(dx: -1, dy: -40).contains(probe) }) ?? screens.first
-    else {
-      return NSRect(origin: anchor.origin, size: size)
-    }
-    let gap: CGFloat = 6
-    let margin: CGFloat = 8
-    var o = NSPoint(x: anchor.minX, y: anchor.minY - gap - size.height)
-    if o.y < v.minY + margin, anchor.maxY + gap + size.height <= v.maxY - margin {
-      o.y = anchor.maxY + gap
-    }
-    o.x = max(v.minX + margin, min(o.x, v.maxX - size.width - margin))
-    o.y = max(v.minY + margin, min(o.y, v.maxY - size.height - margin))
-    return NSRect(origin: o, size: size)
+    CursorPopup.frame(anchor: anchor, size: size, screens: screens)
   }
 
-  private func makePanel() -> KeyPanel {
-    let frame = NSRect(x: 0, y: 0, width: Self.width, height: Self.maxHeight)
-    let p = KeyPanel(
-      contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
-      defer: false)
-    let blur = NSVisualEffectView(frame: frame)
-    blur.material = .popover
-    blur.blendingMode = .behindWindow
-    blur.state = .active
-    blur.wantsLayer = true
-    blur.layer?.cornerRadius = 14
-    blur.layer?.cornerCurve = .continuous
-    blur.layer?.masksToBounds = true
-    let host = NSHostingView(
-      rootView: PopupView(
+  private func makePanel() -> CursorPanel {
+    let p = CursorPanel(
+      size: NSSize(width: Self.width, height: Self.maxHeight),
+      content: PopupView(
         model: model, state: state,
         choose: { [weak self] item, plain in self?.choose(item, plain: plain) }))
-    host.frame = frame
-    host.autoresizingMask = [.width, .height]
-    blur.addSubview(host)
-    p.contentView = blur
-    p.isFloatingPanel = true
-    p.level = .popUpMenu
-    p.hidesOnDeactivate = false
-    p.isOpaque = false
-    p.backgroundColor = .clear
-    p.hasShadow = true
-    p.isReleasedWhenClosed = false
-    p.animationBehavior = .none
-    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     p.onKey = { [weak self] in self?.key($0) }
     return p
   }
@@ -322,6 +273,7 @@ private struct PopupView: View {
       .frame(height: 32)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background { GlassTint() }  // follows Settings ▸ Surface translucency
     .overlay(
       RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(

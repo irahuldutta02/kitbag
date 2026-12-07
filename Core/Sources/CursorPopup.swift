@@ -1,0 +1,84 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+/// A borderless pop-up that takes the keyboard without making Kitbag the active app, so the app you
+/// were typing in stays in front and receives the paste. Every key goes to `onKey`.
+public final class CursorPanel: NSPanel {
+  public var onKey: ((NSEvent) -> Void)?
+
+  public init<Content: View>(size: NSSize, content: Content) {
+    super.init(
+      contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered, defer: false)
+    let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+    blur.material = .popover
+    blur.blendingMode = .behindWindow
+    blur.state = .active
+    blur.wantsLayer = true
+    blur.layer?.cornerRadius = 14
+    blur.layer?.cornerCurve = .continuous
+    blur.layer?.masksToBounds = true
+    let host = NSHostingView(rootView: content)
+    host.frame = blur.bounds
+    host.autoresizingMask = [.width, .height]
+    blur.addSubview(host)
+    contentView = blur
+    isFloatingPanel = true
+    level = .popUpMenu
+    hidesOnDeactivate = false
+    isOpaque = false
+    backgroundColor = .clear
+    hasShadow = true
+    isReleasedWhenClosed = false
+    animationBehavior = .none
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+  }
+
+  public override var canBecomeKey: Bool { true }
+  public override var canBecomeMain: Bool { false }
+  public override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown { onKey?(event) } else { super.sendEvent(event) }
+  }
+}
+
+/// Where a pop-up at the cursor goes, and how what was picked in it reaches the app you were in.
+@MainActor
+public enum CursorPopup {
+  /// The text cursor, or the mouse pointer if the app in front doesn't say where that is.
+  public static func anchor() -> NSRect {
+    CaretLocator.caretRect() ?? NSRect(origin: NSEvent.mouseLocation, size: .zero)
+  }
+
+  /// Under the anchor, or above it when there is no room, and always fully on its screen.
+  public nonisolated static func frame(anchor: NSRect, size: NSSize, screens: [NSRect]) -> NSRect {
+    let probe = NSPoint(x: anchor.minX, y: anchor.midY)
+    guard
+      let v = screens.first(where: { $0.insetBy(dx: -1, dy: -40).contains(probe) }) ?? screens.first
+    else {
+      return NSRect(origin: anchor.origin, size: size)
+    }
+    let gap: CGFloat = 6
+    let margin: CGFloat = 8
+    var o = NSPoint(x: anchor.minX, y: anchor.minY - gap - size.height)
+    if o.y < v.minY + margin, anchor.maxY + gap + size.height <= v.maxY - margin {
+      o.y = anchor.maxY + gap
+    }
+    o.x = max(v.minX + margin, min(o.x, v.maxX - size.width - margin))
+    o.y = max(v.minY + margin, min(o.y, v.maxY - size.height - margin))
+    return NSRect(origin: o, size: size)
+  }
+
+  /// Presses ⌘V in the app in front, once focus is back there after the pop-up closed.
+  /// Needs Accessibility access.
+  public static func pressPaste() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+      let src = CGEventSource(stateID: .combinedSessionState)
+      for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
+        e?.flags = .maskCommand
+        e?.post(tap: .cghidEventTap)
+      }
+    }
+  }
+}

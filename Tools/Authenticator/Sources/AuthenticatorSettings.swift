@@ -9,13 +9,11 @@ struct AuthenticatorSettingsView: View {
   var body: some View {
     Section {
       ShortcutRecorderRow(
-        "Open Authenticator", current: model.shortcut,
+        "Show codes at the cursor", current: model.shortcut,
         defaultShortcut: AuthenticatorModel.defaultShortcut,
         onPause: { model.pauseHotKey($0) }, onSet: { model.setShortcut($0) })
     } header: {
       Text("Shortcut")
-    } footer: {
-      Text("Press it anywhere to open Authenticator with the search field ready. Return copies the first match.")
     }
 
     Section("Accounts") {
@@ -57,8 +55,6 @@ struct AuthenticatorSettingsView: View {
       }
     } header: {
       Text("Import")
-    } footer: {
-      Text("Proton Authenticator and 2FAS exports can be plain or password-protected; you are asked for the password when needed. Google Authenticator can only export QR codes, so scan each one it shows. Imported accounts are added next to yours and never replace an existing account.")
     }
 
     Section {
@@ -80,8 +76,6 @@ struct AuthenticatorSettingsView: View {
       }
     } header: {
       Text("Permissions")
-    } footer: {
-      Text("Screen recording is only needed to scan a QR code on your screen, and the camera only to scan one held up to it. Screenshots and camera pictures are read on this Mac and never saved. Accounts are stored in your Keychain and never leave this Mac.")
     }
 
   }

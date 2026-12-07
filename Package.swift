@@ -33,6 +33,20 @@ let package = Package(
 
     .target(name: "Mirror", dependencies: ["KitbagCore"], path: "Tools/Mirror/Sources"),
 
+    .target(name: "Caffeinate", dependencies: ["KitbagCore"], path: "Tools/Caffeinate/Sources"),
+    .testTarget(name: "CaffeinateTests", dependencies: ["Caffeinate"], path: "Tools/Caffeinate/Tests"),
+
+    .target(
+      name: "TypingPractice", dependencies: ["KitbagCore"], path: "Tools/TypingPractice/Sources"),
+    .testTarget(
+      name: "TypingPracticeTests", dependencies: ["TypingPractice"], path: "Tools/TypingPractice/Tests"),
+
+    .target(
+      name: "KeyboardCleaner", dependencies: ["KitbagCore"], path: "Tools/KeyboardCleaner/Sources"),
+
+    .target(name: "Snippets", dependencies: ["KitbagCore"], path: "Tools/Snippets/Sources"),
+    .testTarget(name: "SnippetsTests", dependencies: ["Snippets"], path: "Tools/Snippets/Tests"),
+
     .target(name: "Apps", dependencies: ["KitbagCore"], path: "Tools/Apps/Sources"),
     .testTarget(name: "AppsTests", dependencies: ["Apps"], path: "Tools/Apps/Tests"),
 
@@ -63,6 +77,7 @@ let package = Package(
         "KitbagCore", "FileShelf", "SystemMonitor", "SpeedTest", "DevTools",
         "Audio",
         "Blip", "Apps", "Calculator", "Mirror", "Dictation", "Clipboard", "Authenticator", "VideoPlayer", "ScriptRunner",
+        "Caffeinate", "TypingPractice", "KeyboardCleaner", "Snippets",
       ],
       path: "App/Sources"),
   ],

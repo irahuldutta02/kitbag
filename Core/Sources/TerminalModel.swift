@@ -123,7 +123,7 @@ public struct TerminalView: View {
         ScrollView {
           Text(
             model.log.isEmpty
-              ? "Output appears here. Installs, updates, and Docker commands show up here too."
+              ? "Output appears here."
               : model.log
           )
           .font(.system(size: 11.5, design: .monospaced))

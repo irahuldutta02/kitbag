@@ -53,7 +53,6 @@ public struct ToastOverlay: View {
       .glass(Capsule())
       .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
       .padding(.bottom, 20)
-      .transition(.move(edge: .bottom).combined(with: .opacity))
     }
   }
 }

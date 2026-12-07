@@ -17,6 +17,8 @@ public final class VideoPlayerModel: ObservableObject {
   private var serverBridge: ServerBridge?
   private let hotKey = GlobalHotKey()
   private var hotKeyEnabled = false
+  /// False for a model that only serves the Settings page, which must never start the server.
+  private(set) var started = false
 
   @Published public private(set) var stats: ServerStats = .stopped
   @Published public private(set) var ffmpegStatus = FFmpegStatus(
@@ -54,6 +56,7 @@ public final class VideoPlayerModel: ObservableObject {
   }
 
   public func start(registerHotKey: Bool = true) {
+    started = true
     refreshBrowsers()
     refreshFFmpeg()
     if registerHotKey && !hotKeyEnabled {
@@ -69,6 +72,7 @@ public final class VideoPlayerModel: ObservableObject {
   }
 
   public func stop() {
+    started = false
     hotKey.unregister()
     hotKeyEnabled = false
     server?.stop()
@@ -169,7 +173,7 @@ public final class VideoPlayerModel: ObservableObject {
   }
 
   private func handleServerConfigChange() {
-    guard let server else { return }
+    guard started, let server else { return }
     if settings.serverMode == .alwaysOn {
       if !server.isRunning || Int(server.currentPort) != settings.port {
         Task {

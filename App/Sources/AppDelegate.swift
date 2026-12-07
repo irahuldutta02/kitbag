@@ -1,7 +1,10 @@
 import AppKit
 import Apps
+import Carbon.HIToolbox
 import Dictation
 import KitbagCore
+import Snippets
+import ScriptRunner
 import SwiftUI
 
 @MainActor
@@ -18,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private var panelTopEdge: CGFloat = 0
   private var panelCenterX: CGFloat = 0
   private var panelScreenFrame: NSRect = .zero
+  /// Set while the panel hangs from the cursor rather than the menu bar icon.
   private let state = PopoverState()
   private let settingsNav = SettingsNav()
   private var settingsWindow: NSWindow?
@@ -37,7 +41,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
     manager.bootstrap()
     LauncherLayout.shared.onHide = { [weak self] id in self?.manager.setEnabled(id, false) }
-    BackupCenter.shared.sectionsProvider = { [weak self] in self?.manager.backupSections ?? [] }
+    LauncherLayout.shared.onShow = { [weak self] id in
+      if LauncherLayout.catalog.contains(where: { $0.id == id && $0.alwaysOn }) {
+        self?.manager.setEnabled(id, true)
+      }
+    }
+    for app in LauncherLayout.shared.visible where app.alwaysOn { manager.startQuietly(app.id) }
+    // Data kept in files is offered even while its app is off; the rest comes from running tools.
+    BackupCenter.shared.sectionsProvider = { [weak self] in
+      (self?.manager.backupSections ?? [])
+        + [SnippetsTool.dataBackup, DictationTool.dataBackup, ScriptRunnerTool.dataBackup]
+    }
     BackupCenter.shared.schedule()
     showWelcomeOnFirstLaunch()
     EditShortcuts.install()
@@ -112,8 +126,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         self?.openSettings(page: page)
       }
     }
+    // The menu's own shortcut opens it under its menu bar icon. Always the panel: a popover opened
+    // from the keyboard can be dismissed at once and doesn't take the keys typed next.
+    MenuShortcut.shared.start { [weak self] in
+      guard let self else { return }
+      self.isMenuShown ? self.closeMenu() : self.showFloatingPanel()
+    }
+    installTabKeys()
     popover.behavior = .transient
+    popover.animates = false
     popover.delegate = self
+    popover.hasFullSizeContent = true  // so the translucency tint covers the arrow too
 
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     guard let button = statusItem.button else { return }
@@ -141,6 +164,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     button.addSubview(drop)
   }
 
+  /// ⌥⌘← and ⌥⌘→ move between the tabs while the menu has the keyboard. Watched here rather than as
+  /// SwiftUI shortcuts so a focused search field can't swallow them.
+  private func installTabKeys() {
+    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      let code = Int(event.keyCode)
+      guard code == kVK_LeftArrow || code == kVK_RightArrow,
+        event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command, .option]
+      else { return event }
+      // The event itself can't cross into the closure's result, only whether it was used.
+      let used = MainActor.assumeIsolated { () -> Bool in
+        guard let self, self.isMenuShown, let window = event.window,
+          window === self.floatingPanel || window === self.popover.contentViewController?.view.window
+        else { return false }
+        self.state.step(code == kVK_LeftArrow ? -1 : 1, in: self.manager)
+        return true
+      }
+      return used ? nil : event
+    }
+  }
+
   @objc private func toggle() {
     if isMenuShown { return closeMenu() }
     // A popover can't open over a full-screen app, so use the floating panel there.
@@ -152,13 +195,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
       let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
     else { return false }
-    let screens = NSScreen.screens.map(\.frame)
+    // On a Mac with a notch a full-screen window stops below it, so it is a little short.
+    let screens = NSScreen.screens.map { ($0.frame.size, $0.safeAreaInsets.top) }
     return info.contains { w in
       guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
         let b = w[kCGWindowBounds as String] as? [String: CGFloat],
         let width = b["Width"], let height = b["Height"]
       else { return false }
-      return screens.contains { abs($0.width - width) < 2 && abs($0.height - height) < 2 }
+      return screens.contains { size, notch in
+        abs(size.width - width) < 2 && height <= size.height + 2 && height >= size.height - notch - 2
+      }
     }
   }
 
@@ -187,12 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     // Keep the popover exactly as tall as the current tab, growing and shrinking with it.
     sizeObservation = host.observe(\.preferredContentSize) { [weak self] host, _ in
       MainActor.assumeIsolated {
-        // Resize at once: an animated popover resize makes the tab bar slide when switching tabs.
-        NSAnimationContext.runAnimationGroup { ctx in
-          ctx.duration = 0
-          ctx.allowsImplicitAnimation = false
-          self?.popover.contentSize = host.preferredContentSize
-        }
+        self?.popover.contentSize = host.preferredContentSize
       }
     }
     popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -237,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       panelCenterX = visible.maxX - margin - initialSize.width / 2
     }
     let menuBarVisible = visible.maxY < full.maxY - 4
-    panelTopEdge = menuBarVisible ? visible.maxY - 6 : full.maxY - 10
+    panelTopEdge = menuBarVisible ? visible.maxY - 1 : full.maxY - 4
 
     let frame = panelFrame(for: initialSize)
     let panel = MenuPanel(
@@ -250,25 +291,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     panel.backgroundColor = .clear
     panel.hasShadow = true
     panel.isReleasedWhenClosed = false
-    panel.animationBehavior = .utilityWindow
+    panel.animationBehavior = .none
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     panel.onEscape = { [weak self] in self?.closeFloatingPanel() }
 
-    let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
+    let blur = ArrowBackdrop(frame: NSRect(origin: .zero, size: frame.size))
+    blur.arrowX = panelCenterX - frame.minX
     blur.material = .popover
     blur.blendingMode = .behindWindow
     blur.state = .active
-    blur.wantsLayer = true
-    blur.layer?.cornerRadius = 14
-    blur.layer?.cornerCurve = .continuous
-    blur.layer?.masksToBounds = true
-    blur.layer?.borderWidth = 0.75
-    blur.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
     blur.autoresizingMask = [.width, .height]
 
-    host.view.frame = blur.bounds
+    let body = frame.height - ArrowBackdrop.arrowHeight
+    host.view.frame = NSRect(x: 0, y: 0, width: frame.width, height: body)
     host.view.autoresizingMask = [.width, .height]
     blur.addSubview(host.view)
+    let tip = NSHostingView(rootView: GlassTint())  // the arrow is tinted like the rest
+    tip.frame = NSRect(x: 0, y: body, width: frame.width, height: ArrowBackdrop.arrowHeight)
+    tip.autoresizingMask = [.width, .minYMargin]
+    blur.addSubview(tip)
     panel.contentView = blur
     floatingPanel = panel
 
@@ -306,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     let size = normalizedPanelSize(rawSize)
     let margin: CGFloat = 10
     let maxHeight = max(160, panelTopEdge - panelScreenFrame.minY - margin)
-    let clampedHeight = min(size.height, maxHeight)
+    let clampedHeight = min(size.height + ArrowBackdrop.arrowHeight, maxHeight)
     let x = max(
       panelScreenFrame.minX + margin,
       min(panelCenterX - size.width / 2, panelScreenFrame.maxX - size.width - margin))
@@ -322,6 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       || abs(next.origin.y - panel.frame.origin.y) > 0.5
     {
       panel.setFrame(next, display: true)
+      (panel.contentView as? ArrowBackdrop)?.arrowX = panelCenterX - next.minX
     }
   }
 
@@ -396,6 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       w.setContentSize(NSSize(width: 900, height: 620))
       w.setFrameAutosaveName("KitbagWindow2")
       w.isReleasedWhenClosed = false
+      w.animationBehavior = .none
       w.delegate = self
       w.center()
       settingsWindow = w
@@ -469,6 +512,21 @@ private final class StatusDropView: NSView {
 final class PopoverState: ObservableObject {
   @Published var selected: String?
   @Published var dropMode = false  // files are being dragged: only drop-capable tabs
+
+  /// The tabs the menu is showing, in order.
+  @MainActor func tabs(in manager: ToolManager) -> [(descriptor: ToolDescriptor, tool: any KitbagTool)] {
+    manager.enabledTools.filter {
+      $0.descriptor.showsTab && $0.descriptor.showsMenuTab && (!dropMode || $0.tool.acceptsFileDrops)
+    }
+  }
+
+  /// Moves to the tab before (`-1`) or after (`+1`) the current one, wrapping around.
+  @MainActor func step(_ by: Int, in manager: ToolManager) {
+    let ids = tabs(in: manager).map(\.descriptor.id)
+    guard !ids.isEmpty else { return }
+    let current = selected.flatMap { ids.firstIndex(of: $0) } ?? 0
+    selected = ids[(current + by + ids.count) % ids.count]
+  }
 }
 
 struct PopoverView: View {
@@ -479,12 +537,7 @@ struct PopoverView: View {
 
   @Environment(\.colorScheme) private var scheme
 
-  private var tabs: [(descriptor: ToolDescriptor, tool: any KitbagTool)] {
-    manager.enabledTools.filter {
-      $0.descriptor.showsTab && $0.descriptor.showsMenuTab
-        && (!state.dropMode || $0.tool.acceptsFileDrops)
-    }
-  }
+  private var tabs: [(descriptor: ToolDescriptor, tool: any KitbagTool)] { state.tabs(in: manager) }
   private var currentTab: (descriptor: ToolDescriptor, tool: any KitbagTool)? {
     tabs.first { $0.descriptor.id == state.selected } ?? tabs.first
   }
@@ -632,6 +685,7 @@ struct PopoverView: View {
     .padding(.bottom, 10)
     .frame(width: 380)
     .frame(maxHeight: .infinity, alignment: .top)
+    .background { GlassTint().ignoresSafeArea() }  // follows Settings ▸ Surface translucency
     .onAppear { manager.setVisibleTool(currentID) }
     .onChange(of: currentID) { _, new in manager.setVisibleTool(new) }
   }
@@ -653,7 +707,6 @@ struct PopoverView: View {
         }
         .capsuleHoverHighlight(tint: on ? nil : Color.primary)
         .contentShape(Capsule())
-        .transaction { $0.animation = nil }  // no slide or fade of the icon when the tab changes
     }
     .buttonStyle(PressableStyle())
     .help(index < 9 ? "\(Text(descriptor.name)) (⌘\(index + 1))" : "\(Text(descriptor.name))")

@@ -44,7 +44,6 @@ struct SpeedTestView: View {
         Text(model.ping.map { String(format: "%.0f ms", $0) } ?? "–")
           .font(.callout.weight(.semibold).monospacedDigit())
           .foregroundStyle(model.ping != nil ? .primary : .secondary)
-          .contentTransition(.numericText())
       }
       .card(
         padding: 11,
@@ -104,16 +103,16 @@ struct SpeedTestView: View {
     let text = "Download: \(down) · Upload: \(up) · Latency: \(ping)"
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
-    withAnimation { copied.value = true }
+    copied.value = true
     Task {
       try? await Task.sleep(nanoseconds: 1_500_000_000)
-      withAnimation { copied.value = false }
+      copied.value = false
     }
   }
 
   private var status: LocalizedStringKey {
     switch model.phase {
-    case .idle: return "Cloudflare servers · runs only when started"
+    case .idle: return "Cloudflare servers"
     case .ping: return "Measuring latency…"
     case .download: return "Measuring download speed…"
     case .upload: return "Measuring upload speed…"
@@ -194,7 +193,6 @@ private struct SpeedTile: View {
         if let value {
           Text(value < 100 ? String(format: "%.1f", value) : String(format: "%.0f", value))
             .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
-            .contentTransition(.numericText())
         } else if active {
           ProgressView().controlSize(.small).frame(height: 34)
         } else {
@@ -212,7 +210,6 @@ private struct SpeedTile: View {
       borderColor: active ? tint : nil,
       borderWidth: 1.5
     )
-    .animation(.easeOut(duration: 0.16), value: active)
     .accessibilityElement(children: .combine)
   }
 }

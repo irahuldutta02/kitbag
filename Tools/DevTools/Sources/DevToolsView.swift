@@ -75,10 +75,10 @@ struct CopyRow: View {
       Spacer(minLength: 4)
       Button {
         copy(value)
-        withAnimation(.easeOut(duration: 0.14)) { copied.value = true }
+        copied.value = true
         Task {
           try? await Task.sleep(nanoseconds: 1_200_000_000)
-          withAnimation(.easeOut(duration: 0.14)) { copied.value = false }
+          copied.value = false
         }
       } label: {
         Image(systemName: copied.value ? "checkmark" : "doc.on.doc")
@@ -174,10 +174,10 @@ struct ServicesCard: View {
       if running {
         Button {
           copy(s.connection)
-          withAnimation { copiedID.value = s.id }
+          copiedID.value = s.id
           Task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if copiedID.value == s.id { withAnimation { copiedID.value = nil } }
+            if copiedID.value == s.id { copiedID.value = nil }
           }
         } label: {
           Image(systemName: justCopied ? "checkmark" : "doc.on.doc")

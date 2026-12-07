@@ -134,7 +134,6 @@ struct ClipboardView: View {
             .padding(.vertical, 4)
             .background(KitbagUI.success, in: Capsule())
             .padding(.trailing, 4)
-            .transition(.opacity.combined(with: .scale(scale: 0.92)))
         } else if ui.hovered == item.id {
           HStack(spacing: 2) {
             Button {
@@ -174,7 +173,6 @@ struct ClipboardView: View {
             .fill(Color.primary.opacity(0.075))
         }
       }
-      .animation(.easeOut(duration: 0.14), value: ui.copied == item.id)
       .contentShape(Rectangle())
       .onTapGesture {
         model.copy(item)
@@ -268,11 +266,6 @@ struct ClipboardSettingsView: View {
         Button("Allow Accessibility…") { guide.begin { access.trusted = true } }
       }
     }
-    Text(
-      "Passwords copied from password managers are never saved. Pinned items stay until you remove them."
-    )
-    .font(.caption)
-    .foregroundStyle(.secondary)
     .onDisappear { if picker.recording { stopRecording() } }
   }
 }

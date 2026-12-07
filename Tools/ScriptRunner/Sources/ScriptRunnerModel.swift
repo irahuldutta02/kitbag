@@ -50,12 +50,20 @@ final class ScriptRunnerModel: ObservableObject {
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    if let path = defaults.string(forKey: Self.folderKey) {
-      folder = URL(fileURLWithPath: path, isDirectory: true)
-    } else {
-      folder = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Scripts", isDirectory: true)
+    folder = Self.savedFolder(defaults)
+  }
+
+  /// The scripts folder you chose, or ~/Scripts.
+  static func savedFolder(_ defaults: UserDefaults = .standard) -> URL {
+    if let path = defaults.string(forKey: folderKey) {
+      return URL(fileURLWithPath: path, isDirectory: true)
     }
+    return defaultFolder
+  }
+
+  static var defaultFolder: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Scripts", isDirectory: true)
   }
 
   var hasUnsavedChanges: Bool { loadError == nil && selected != nil && text != savedText }

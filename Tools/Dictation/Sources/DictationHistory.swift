@@ -8,23 +8,18 @@ public enum DictationHistory {
 
   @MainActor public static func show() {
     if window == nil {
-      let w = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
-        styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-        backing: .buffered, defer: false)
+      let w = FloatingWindow(
+        size: NSSize(width: 440, height: 560),
+        style: [.titled, .closable, .resizable, .fullSizeContentView])
       w.title = String(localized: "Dictation History")
       w.titlebarAppearsTransparent = true
       w.isMovableByWindowBackground = true
       w.contentViewController = NSHostingController(rootView: HistoryWindowView())
-      w.isReleasedWhenClosed = false
       w.setContentSize(NSSize(width: 440, height: 560))
       w.minSize = NSSize(width: 360, height: 360)
-      w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-      w.level = .floating
       w.center()
       window = w
     }
-    NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }
 }
@@ -42,21 +37,11 @@ private struct HistoryWindowView: View {
         }
       }
       DictationHistoryList(height: nil)
-      Text(footer)
-        .font(.caption)
-        .foregroundStyle(.secondary)
     }
     .padding(.horizontal, 18)
     .padding(.top, 34)
     .padding(.bottom, 14)
     .frame(minWidth: 360, minHeight: 360)
-  }
-
-  private var footer: LocalizedStringKey {
-    let n = DictationStats.historyLimit
-    return n == 0
-      ? "History is off. Turn it on in Dictation settings."
-      : "Keeps your last \(n) dictations. Change this in Dictation settings."
   }
 
   private func clear() {
@@ -129,10 +114,10 @@ struct DictationHistoryList: View {
       Button {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.text ?? "", forType: .string)
-        withAnimation { copied.value = item.id }
+        copied.value = item.id
         Task {
           try? await Task.sleep(nanoseconds: 1_200_000_000)
-          withAnimation { if copied.value == item.id { copied.value = nil } }
+          if copied.value == item.id { copied.value = nil }
         }
       } label: {
         Image(systemName: copied.value == item.id ? "checkmark" : "doc.on.doc")

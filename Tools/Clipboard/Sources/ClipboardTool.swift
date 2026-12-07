@@ -22,6 +22,16 @@ public final class ClipboardTool: KitbagTool {
     model = nil
   }
 
+  public var backupSections: [BackupSection] {
+    guard let model else { return [] }
+    return [
+      BackupSection(
+        id: "clipboard", title: String(localized: "Pinned clipboard items"),
+        export: { _ in try model.exportPinned() },
+        restore: { String(localized: "added \(try model.restorePinned($0)).") })
+    ]
+  }
+
   public func makeMenuView() -> AnyView {
     guard let model else { return AnyView(EmptyView()) }
     return AnyView(ClipboardView(model: model))

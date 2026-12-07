@@ -65,8 +65,6 @@ struct BackupSettingsSections: View {
       }
     } header: {
       Text("Backup and Restore")
-    } footer: {
-      Text("Saves Kitbag's settings, and your Authenticator accounts in one .kbak file, in Documents ▸ Kitbag Backups unless you choose another folder. Restoring brings your settings back and adds accounts you don't have yet. Every backup is encrypted, so the file is useless to anyone who finds it. With a password it can be restored on any Mac, and nobody, including us, can recover it if you forget it. Without one, it opens only on this Mac. Automatic backups use the password saved in your Keychain.")
     }
   }
 }

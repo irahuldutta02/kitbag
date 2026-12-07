@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Testing
 
+import KitbagCore
 @testable import Clipboard
 
 @MainActor @Suite struct ClipboardTests {

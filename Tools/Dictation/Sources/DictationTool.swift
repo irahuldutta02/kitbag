@@ -4,6 +4,16 @@ import SwiftUI
 /// Press a shortcut anywhere, speak, and the cleaned-up text is pasted into the app in front.
 @MainActor
 public final class DictationTool: KitbagTool {
+  /// Past dictations and totals in the app-wide backup.
+  public static var dataBackup: BackupSection {
+    BackupSection(
+      id: "dictation", title: String(localized: "Dictation history"),
+      export: { _ in try DictationStats.shared.exportData() },
+      restore: { data in
+        String(localized: "added \(try DictationStats.shared.merge(data)).")
+      })
+  }
+
   public static let descriptor = ToolDescriptor(
     id: "dictation", name: "Dictation", symbol: "mic.fill", defaultEnabled: false,
     showsMenuTab: false, listedInApps: true, appsCategory: "dictation", popsOut: true,
@@ -15,6 +25,12 @@ public final class DictationTool: KitbagTool {
   public func start() throws {
     let m = DictationModel()
     try m.start()
+    model = m
+  }
+
+  public func startForSettings() {
+    let m = DictationModel()
+    m.refreshStatus()
     model = m
   }
 

@@ -61,9 +61,7 @@ struct SettingsView: View {
 
   private var terminalButton: some View {
     Button {
-      withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-        terminal.isOpen.toggle()
-      }
+      terminal.isOpen.toggle()
     } label: {
       ZStack(alignment: .topTrailing) {
         Image(systemName: "terminal")
@@ -82,7 +80,6 @@ struct SettingsView: View {
     .help("Show or hide the terminal (⌘J)")
     .padding(.trailing, 16)
     .padding(.bottom, terminal.isOpen ? 256 + 14 : 16)
-    .animation(.spring(response: 0.28, dampingFraction: 0.85), value: terminal.isOpen)
   }
 
   // MARK: Floating glass sidebar, like System Settings on macOS 26
@@ -178,7 +175,7 @@ struct SettingsView: View {
 
   // MARK: Detail
 
-  /// Above the Apps page and every app's page: a menu to jump between them, and a way back to the list.
+  /// Above each app's page: a menu to jump to another app, and a way back to the list.
   private var appsBar: some View {
     HStack(spacing: 10) {
       Menu {
@@ -197,13 +194,11 @@ struct SettingsView: View {
       .fixedSize()
       .help("Jump to an app's settings")
 
-      if nav.page != "launcher" {
-        Button { nav.page = "launcher" } label: {
-          Label("Apps", systemImage: "chevron.left").font(.callout.weight(.medium))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+      Button { nav.page = "launcher" } label: {
+        Label("Apps", systemImage: "chevron.left").font(.callout.weight(.medium))
       }
+      .buttonStyle(.plain)
+      .foregroundStyle(Color.accentColor)
       Spacer()
     }
     .padding(.horizontal, 28)
@@ -213,10 +208,11 @@ struct SettingsView: View {
   private var detail: some View {
     VStack(spacing: 0) {
       Spacer().frame(height: 36)  // title bar area; each page has its own header card
-      if nav.page == "launcher" || Self.appPageIDs.contains(nav.page) { appsBar }
+      if Self.appPageIDs.contains(nav.page) { appsBar }
       Form {
         if nav.page == "general" {
           AppearanceSection()
+          MenuShortcutSection()
           LoginItemSection()
           BackupSettingsSections()
           UpdatesSection()
@@ -227,7 +223,7 @@ struct SettingsView: View {
         } else if Self.appPageIDs.contains(nav.page),
           let d = manager.descriptors.first(where: { $0.id == nav.page })
         {
-          ToolPage(descriptor: d, manager: manager)
+          ToolPage(descriptor: d, manager: manager).id(d.id)
         } else if let d = tools.first(where: { $0.id == nav.page }) {
           ToolPage(descriptor: d, manager: manager)
           // Add-ons without a tab of their own (Blip) live on the File Shelf page.
@@ -250,7 +246,6 @@ struct SettingsView: View {
       .formStyle(.grouped)
       .scrollContentBackground(.hidden)
       .overlay(alignment: .bottom) { ToastOverlay() }
-      .animation(.easeInOut(duration: 0.2), value: Toast.shared.message)
 
       if terminal.isOpen {
         Divider()
@@ -259,7 +254,6 @@ struct SettingsView: View {
           .padding(.top, 12)
           .padding(.bottom, 16)
           .frame(height: 256)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
   }
@@ -272,7 +266,8 @@ enum Look {
       "fileshelf": .blue, "systemmonitor": .green, "speedtest": .orange, "devtools": .purple,
       "audio": .pink, "blip": .indigo, "apps": .teal, "launcher": .blue, "dictation": .red, "clipboard": .cyan,
       "authenticator": .mint, "calculator": .brown, "portmanager": .teal, "mirror": .yellow, "videoplayer": Color(red: 0.96, green: 0.35, blue: 0.24),
-      "scriptrunner": .indigo,
+      "scriptrunner": .indigo, "caffeinate": .orange, "typingpractice": .green, "keyboardcleaner": .gray,
+      "snippets": .teal,
     ][id] ?? .gray
   }
 
@@ -287,15 +282,19 @@ enum Look {
     "audio": "Switch audio output and input devices instantly, or combine multiple outputs.",
     "authenticator":
       "Two-factor codes in your menu bar with QR scanning and Keychain storage.",
-    "clipboard": "Searchable clipboard history. Press ⌥⌘V anywhere to pick an item and paste it.",
+    "clipboard": "Searchable clipboard history. ⌥⌘V pastes from anywhere.",
     "launcher":
-      "All your small apps in one place. Choose which show in the Apps tab, set their order, and open each one's settings.",
+      "All your small apps in one place.",
     "apps":
       "Quick on/off switches for Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
-    "mirror": "See yourself in a small pinned window. The camera is on only while it is open.",
+    "mirror": "See yourself in a small pinned window.",
     "portmanager": "See what is listening on your ports, group them, and stop a port or a whole group.",
     "calculator":
-      "A quick calculator. Open it from the Apps tab as a popup window you can pin on top.",
+      "A quick calculator.",
+    "caffeinate": "Keep your Mac awake for a while, or until you turn it off.",
+    "typingpractice": "Timed typing tests with your speed, accuracy, and best score.",
+    "keyboardcleaner": "Lock the keyboard while you wipe it.",
+    "snippets": "Type :name in any app and get your text.",
     "scriptrunner":
       "Edit and run your own Python and JavaScript files in a real terminal.",
     "dictation":
@@ -310,7 +309,7 @@ enum Look {
   static let optionsTitle: [String: LocalizedStringKey] = [
     "fileshelf": "Behavior", "systemmonitor": "Monitoring", "devtools": "Runtimes & Services",
     "apps": "Quick Toggle", "dictation": "Dictation", "clipboard": "History",
-    "scriptrunner": "Scripts",
+    "scriptrunner": "Scripts", "snippets": "Snippets",
   ]
 
   static func tile<V: View>(_ icon: V, _ color: Color, size: CGFloat) -> some View {
@@ -329,6 +328,7 @@ private struct ToolPage: View {
   var addOn = false
   var addOnTitle: LocalizedStringKey = "Integrations"
   @StateObject private var job = Installer()
+  @StateObject private var idle = IdleTool()
   @ObservedObject private var layout = LauncherLayout.shared
 
   private var available: Bool { manager.isAvailable(descriptor) }
@@ -339,7 +339,7 @@ private struct ToolPage: View {
   var body: some View {
     if addOn { addOnSection } else { header }
     if !addOn, available, isSmallApp ? layout.isVisible(descriptor.id) : manager.isEnabled(descriptor.id),
-      let tool = manager.active[descriptor.id], let settings = tool.makeSettingsView()
+      let tool = settingsTool, let settings = tool.makeSettingsView()
     {
       if Look.ownSections.contains(descriptor.id) {
         settings  // lays out its own sections
@@ -351,6 +351,12 @@ private struct ToolPage: View {
         }
       }
     }
+  }
+
+  /// The running tool, or for a small app that is off, one that only serves its settings.
+  private var settingsTool: (any KitbagTool)? {
+    if let tool = manager.active[descriptor.id] { return tool }
+    return isSmallApp ? idle.tool(for: descriptor) : nil
   }
 
   // MARK: Page header: big icon, name, description, on/off
@@ -500,6 +506,23 @@ private struct ToolPage: View {
   }
 }
 
+@MainActor private final class IdleTool: ObservableObject {
+  private var made: (any KitbagTool)?
+
+  func tool(for descriptor: ToolDescriptor) -> any KitbagTool {
+    if let made { return made }
+    let tool = descriptor.make()
+    tool.startForSettings()
+    made = tool
+    return tool
+  }
+
+  deinit {
+    let tool = made
+    Task { @MainActor in tool?.stop() }
+  }
+}
+
 @MainActor private final class Installer: ObservableObject {
   @Published var installing = false
   @Published var error: String?
@@ -507,11 +530,10 @@ private struct ToolPage: View {
 
 /// Frosted backdrop behind the window's content; the slider fades its tint so the desktop shows through.
 private struct WindowBackdrop: View {
-  @ObservedObject private var glass = GlassStyle.shared
   var body: some View {
     ZStack {
       BehindWindowBlur()
-      Color(nsColor: .windowBackgroundColor).opacity(1 - glass.transparency * 0.85)
+      GlassTint()
     }
     .ignoresSafeArea()
   }
@@ -544,8 +566,6 @@ private struct AppearanceSection: View {
       }
     } header: {
       Text("Appearance")
-    } footer: {
-      Text("Adjusts how see-through the Settings window backdrop and popover surfaces appear.")
     }
   }
 }

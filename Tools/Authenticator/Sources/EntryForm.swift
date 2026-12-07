@@ -155,11 +155,7 @@ enum EntryEditor {
     let w =
       window
       ?? {
-        let w = NSWindow(
-          contentRect: NSRect(x: 0, y: 0, width: 460, height: 640), styleMask: [.titled, .closable],
-          backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false
-        w.followActiveSpace()
+        let w = FloatingWindow(size: NSSize(width: 460, height: 640), style: [.titled, .closable])
         w.center()
         window = w
         return w
@@ -167,13 +163,11 @@ enum EntryEditor {
     w.title = editing == nil ? String(localized: "New Entry") : String(localized: "Edit Entry")
     w.contentViewController = host
     w.setContentSize(NSSize(width: 460, height: 640))
-    NSApp.activate(ignoringOtherApps: true)
     w.makeKeyAndOrderFront(nil)
   }
 
   static func hide() { window?.orderOut(nil) }
   static func reveal() {
-    NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }
 
@@ -200,8 +194,6 @@ struct EntryFormView: View {
               Spacer()
             }
             .controlSize(.regular)
-          } footer: {
-            Text("Drag over a QR code on your screen, or hold it up to the camera, and the fields below are filled in for you.")
           }
         }
         Section {

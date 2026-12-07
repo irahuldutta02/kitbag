@@ -19,11 +19,7 @@ enum AccountDeleter {
     let w =
       window
       ?? {
-        let w = NSWindow(
-          contentRect: NSRect(x: 0, y: 0, width: 420, height: 560), styleMask: [.titled, .closable],
-          backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false
-        w.followActiveSpace()
+        let w = FloatingWindow(size: NSSize(width: 420, height: 560), style: [.titled, .closable])
         w.center()
         window = w
         return w
@@ -31,7 +27,6 @@ enum AccountDeleter {
     w.title = String(localized: "Delete Accounts")
     w.contentViewController = host
     w.setContentSize(NSSize(width: 420, height: 560))
-    NSApp.activate(ignoringOtherApps: true)
     w.makeKeyAndOrderFront(nil)
   }
 

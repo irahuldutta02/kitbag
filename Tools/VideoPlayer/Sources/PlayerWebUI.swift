@@ -191,7 +191,6 @@ enum PlayerWebUI {
     color: var(--mut);
     -webkit-backdrop-filter: blur(18px);
     backdrop-filter: blur(18px);
-    transition: background 0.15s, color 0.15s, transform 0.12s;
   }
   .pill-btn:hover { background: var(--glass-hi); color: var(--fg); }
   .pill-btn.active { background: var(--glass-hi); color: var(--fg); border-color: var(--glass-line); }
@@ -234,7 +233,6 @@ enum PlayerWebUI {
     flex-direction: column;
     gap: 8px;
     text-align: left;
-    transition: transform 0.18s var(--ease), background 0.15s;
   }
   .rcard:hover { transform: translateY(-2px); background: var(--glass-hi); }
   .rcard:active { transform: scale(0.98); }
@@ -279,7 +277,6 @@ enum PlayerWebUI {
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
     font-weight: 600;
     font-size: 13.5px;
-    transition: background 0.15s, transform 0.12s, filter 0.15s;
     white-space: nowrap;
     display: inline-flex;
     align-items: center;
@@ -308,7 +305,6 @@ enum PlayerWebUI {
     border: 1px solid var(--glass-line-soft);
     outline: 0;
     font-size: 13.5px;
-    transition: border-color 0.15s, box-shadow 0.15s;
   }
   .field:focus {
     border-color: var(--acc2);
@@ -373,11 +369,6 @@ enum PlayerWebUI {
     -webkit-backdrop-filter: blur(42px) saturate(200%);
     backdrop-filter: blur(42px) saturate(200%);
     box-shadow: var(--glass-sh), 0 26px 70px rgba(0, 0, 0, 0.48);
-    animation: popIn 0.2s var(--ease);
-  }
-  @keyframes popIn {
-    from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   #cfg h4 {
     margin: 13px 0 7px;
@@ -403,7 +394,6 @@ enum PlayerWebUI {
     font-weight: 600;
     font-size: 12.5px;
     color: var(--mut);
-    transition: background 0.15s, color 0.15s;
   }
   .seg button.on {
     background: var(--glass-hi);
@@ -425,7 +415,6 @@ enum PlayerWebUI {
     font-weight: 600;
     text-shadow: 0 1px 4px rgba(0,0,0,0.85);
     box-shadow: 0 2px 8px rgba(0,0,0,0.28);
-    transition: transform 0.12s, border-color 0.15s;
   }
   .bgs button:hover { transform: scale(1.03); }
   .bgs button.on { border-color: var(--acc2); }
@@ -447,7 +436,6 @@ enum PlayerWebUI {
     gap: 12px;
     padding: 9px 12px;
     border-radius: 14px;
-    transition: background 0.12s, border-color 0.12s;
     cursor: pointer;
     border: 1px solid transparent;
   }
@@ -476,7 +464,7 @@ enum PlayerWebUI {
   .thumb { position: relative; overflow: hidden; }
   .thumb img {
     position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-    opacity: 0; transition: opacity 0.25s;
+    opacity: 0;
   }
   .thumb img.ok { opacity: 1; }
   .thumb svg { position: relative; }
@@ -521,7 +509,7 @@ enum PlayerWebUI {
     padding: 14px;
   }
   #list .empty { grid-column: 1 / -1; }
-  .row { transition: transform 0.2s var(--ease), background 0.15s, border-color 0.15s, box-shadow 0.2s; }
+  .row { }
   #list.grid .row.video {
     flex-direction: column; align-items: stretch; gap: 9px;
     padding: 7px 7px 12px; border-radius: 18px; background: var(--glass-line-soft); align-self: start;
@@ -535,7 +523,7 @@ enum PlayerWebUI {
   }
   #list.grid .row.video .ic.thumb svg { width: 26px; height: 26px; }
   #list.grid .row.video .ic.thumb::after {
-    content: ""; position: absolute; inset: 0; opacity: 0; transition: opacity 0.2s;
+    content: ""; position: absolute; inset: 0; opacity: 0;
     background: radial-gradient(circle at center, rgba(0,0,0,0.05), rgba(0,0,0,0.45));
   }
   #list.grid .row.video:hover .ic.thumb::after { opacity: 1; }
@@ -582,7 +570,6 @@ enum PlayerWebUI {
     -webkit-backdrop-filter: blur(44px) saturate(200%);
     backdrop-filter: blur(44px) saturate(200%);
     box-shadow: var(--glass-sh), 0 32px 96px rgba(0, 0, 0, 0.55);
-    animation: popIn 0.22s var(--ease);
   }
   #x {
     position: absolute;
@@ -644,7 +631,6 @@ enum PlayerWebUI {
     background-repeat: no-repeat;
     background-position: right 12px center;
     font-size: 13.5px;
-    transition: border-color 0.15s;
   }
   select:focus { border-color: var(--acc2); }
   select option { background: var(--opt-bg); color: var(--fg); }
@@ -686,7 +672,6 @@ enum PlayerWebUI {
     display: flex;
     justify-content: center;
     pointer-events: none;
-    transition: bottom 0.28s var(--ease);
   }
   #player:not(.idle) #cueWrap { bottom: 138px; }
   #cue {
@@ -752,13 +737,7 @@ enum PlayerWebUI {
     pointer-events: none;
   }
   #hud svg { width: 24px; height: 24px; }
-  #hud.go { animation: hudFlash 0.68s var(--ease); }
-  @keyframes hudFlash {
-    0% { opacity: 0; transform: translate(-50%, -50%) scale(0.84); }
-    20% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-    75% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-    100% { opacity: 0; transform: translate(-50%, -50%) scale(1.06); }
-  }
+  #hud.go { opacity: 1; }
 
   #perr {
     position: absolute;
@@ -785,7 +764,6 @@ enum PlayerWebUI {
     gap: 12px;
     align-items: center;
     background: linear-gradient(rgba(0,0,0,0.72), rgba(0,0,0,0));
-    transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
   }
   #player.idle #top { opacity: 0; transform: translateY(-6px); pointer-events: none; }
   #ttl {
@@ -815,7 +793,6 @@ enum PlayerWebUI {
     background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0.75));
     display: flex;
     justify-content: center;
-    transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
   }
   #player.idle #botWrap { opacity: 0; transform: translateY(10px); pointer-events: none; }
   #bot {
@@ -866,7 +843,6 @@ enum PlayerWebUI {
     display: grid;
     place-items: center;
     color: #fff;
-    transition: background 0.14s, transform 0.1s;
   }
   .pb:hover { background: rgba(255, 255, 255, 0.16); }
   .pb:active { transform: scale(0.92); }
@@ -975,7 +951,6 @@ enum PlayerWebUI {
     background: #fff;
     margin-top: -4.5px;
     box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.1);
-    transition: transform 0.12s;
   }
   input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.16); }
   #seek { width: 100%; }
@@ -1718,9 +1693,9 @@ function hud(iconId, text = '') {
   $('hudTxt').textContent = text;
   $('hudTxt').hidden = !text;
   const h = $('hud');
-  h.classList.remove('go');
-  void h.offsetWidth;
   h.classList.add('go');
+  clearTimeout(h.hideTimer);
+  h.hideTimer = setTimeout(() => h.classList.remove('go'), 600);
 }
 
 function updateQualBadge() {

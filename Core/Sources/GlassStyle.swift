@@ -15,3 +15,12 @@ public final class GlassStyle: ObservableObject {
     transparency = (UserDefaults.standard.object(forKey: Self.key) as? Double) ?? 0.4
   }
 }
+
+/// The tint laid over a window's blur: nearly solid at 0 translucency, barely there at 1.
+public struct GlassTint: View {
+  @ObservedObject private var style = GlassStyle.shared
+  public init() {}
+  public var body: some View {
+    Color(nsColor: .windowBackgroundColor).opacity(1 - style.transparency * 0.85)
+  }
+}

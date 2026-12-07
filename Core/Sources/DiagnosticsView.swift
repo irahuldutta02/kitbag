@@ -20,12 +20,6 @@ public struct DiagnosticsPage: View {
   public var body: some View {
     Section("Performance diagnostics") {
       VStack(alignment: .leading, spacing: 10) {
-        Text(
-          "Records how much CPU and memory Kitbag uses, which parts are busy, and what the tools were doing. It is off until you start it and stops when you stop it or quit Kitbag."
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
 
         HStack(spacing: 12) {
           Button {
@@ -98,10 +92,6 @@ public struct DiagnosticsPage: View {
       if let note {
         Text(note).font(.caption).foregroundStyle(.secondary)
       }
-      Text(
-        "When CPU stays high, or memory jumps, a call-stack sample is saved next to the log, so a spike can be traced to the code that caused it."
-      )
-      .font(.caption).foregroundStyle(.secondary)
     }
     .onAppear { diag.refreshSize() }
   }
@@ -222,10 +212,6 @@ private struct NetworkPanel: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(
-        "Every connection Kitbag and the programs it started have open, and each request Kitbag makes on its own (update checks, speed tests). Connections to this Mac itself are marked local."
-      )
-      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
       if net.connections.isEmpty && net.requests.isEmpty {
         Text(recording ? "No network activity so far…" : "Start recording to see network activity.")
