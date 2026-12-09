@@ -86,6 +86,23 @@ enum ScriptLaunch {
 
   /// A path typed into the terminal when a file is dropped on it, escaped like Terminal does.
   static func escapedForTyping(_ path: String) -> String {
+    // A newline or other control character can't be backslash-escaped (it would run the line), so
+    // such a name is written in the shell's $'...' form instead.
+    if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+      var out = "$'"
+      for u in path.unicodeScalars {
+        switch u {
+        case "\\": out += "\\\\"
+        case "'": out += "\\'"
+        case "\n": out += "\\n"
+        case "\r": out += "\\r"
+        case "\t": out += "\\t"
+        default:
+          if u.value < 0x20 || u.value == 0x7F { out += String(format: "\\x%02x", u.value) } else { out.unicodeScalars.append(u) }
+        }
+      }
+      return out + "'"
+    }
     let special = Set(" \t\\\"'`$&|;<>()[]{}*?!#~^")
     return path.reduce(into: "") { out, c in
       if special.contains(c) { out.append("\\") }

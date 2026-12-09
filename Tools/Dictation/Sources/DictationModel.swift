@@ -49,27 +49,36 @@ final class DictationModel: ObservableObject {
   private var starting = false
   private var hideTask: Task<Void, Never>?
   private var listeningSince: Date?
+  /// False for a model that only serves the Settings page: it must not grab global shortcuts or listen for the Globe key.
+  private(set) var started = false
+
+  init() {
+    // Needed by "Test dictation" in Settings too, which runs without start().
+    escKey.onPress = { [weak self] in self?.cancel() }
+    appleCapture.onLevel = { [weak self] in self?.overlay.state.push($0) }
+    whisper.onLevel = { [weak self] in self?.overlay.state.push($0) }
+  }
 
   // MARK: Lifecycle
 
   func start() throws {
+    started = true
     hotKey.onPress = { [weak self] in self?.toggle() }
-    escKey.onPress = { [weak self] in self?.cancel() }
     lockKey.onPress = { [weak self] in self?.lockToggle() }
     fnWatcher.onDown = { [weak self] in self?.fnDown() }
     fnWatcher.onUp = { [weak self] in self?.fnUp() }
-    appleCapture.onLevel = { [weak self] in self?.overlay.state.push($0) }
-    whisper.onLevel = { [weak self] in self?.overlay.state.push($0) }
     settings.$shortcut.dropFirst().sink { [weak self] _ in _ = self?.registerHotKey() }.store(in: &bag)
     settings.$lockShortcut.dropFirst().sink { [weak self] _ in _ = self?.registerHotKey() }.store(in: &bag)
     refreshStatus()
     guard registerHotKey() else {
+      stop()  // nothing may be left listening when the tool fails to start
       throw StartError(
         errorDescription: String(localized: "\(settings.shortcut.display) is used by another app. Pick a different shortcut."))
     }
   }
 
   func stop() {
+    started = false
     cancel()
     silencer.restore()
     hotKey.unregister()
@@ -87,21 +96,23 @@ final class DictationModel: ObservableObject {
   private var doubleTapEnabled: Bool { settings.lockShortcut == nil }
 
   func registerHotKey() -> Bool {
+    guard started else { return true }
     lockKey.unregister()
     var ok = true
     if let lock = settings.lockShortcut {
       ok = lockKey.register(keyCode: lock.keyCode, modifiers: lock.modifiers)
     }
-    if holdEnabled || doubleTapEnabled {
-      fnWatcher.start()
+    if holdEnabled {
+      hotKey.unregister()
+    } else {
+      ok = hotKey.register(keyCode: settings.shortcut.keyCode, modifiers: settings.shortcut.modifiers) && ok
+    }
+    if ok && (holdEnabled || doubleTapEnabled) {
+      fnWatcher.start()  // only once the shortcuts are in place
     } else {
       fnWatcher.stop()
     }
-    if holdEnabled {
-      hotKey.unregister()
-      return ok
-    }
-    return hotKey.register(keyCode: settings.shortcut.keyCode, modifiers: settings.shortcut.modifiers) && ok
+    return ok
   }
 
   /// The lock shortcut as a key combination: switches dictation on (staying on) or off.
@@ -119,6 +130,7 @@ final class DictationModel: ObservableObject {
 
   /// Frees the shortcut while the person is choosing a new one.
   func pauseHotKey(_ paused: Bool) {
+    guard started else { return }
     if paused {
       hotKey.unregister()
       lockKey.unregister()
@@ -177,6 +189,7 @@ final class DictationModel: ObservableObject {
     if doubleTapEnabled, let t = lastTapAt, now.timeIntervalSince(t) < Self.doubleClickWindow {  // double click: keep going
       lastTapAt = nil
       locked = true
+      abortStart = false  // the first tap of this double click may already have asked a start to give up
       if phase == .idle && !starting { begin() }
       return
     }
@@ -226,7 +239,12 @@ final class DictationModel: ObservableObject {
     Task {
       defer {
         starting = false
-        if phase != .listening { endTest() }
+        if phase != .listening {
+          // It never got going: don't leave "locked" or "stop right after start" behind.
+          locked = false
+          stopAfterStart = false
+          endTest()
+        }
       }
       local.refresh()
       let useWhisper = settings.engine == "whisper"
@@ -292,6 +310,7 @@ final class DictationModel: ObservableObject {
     phase = .processing
     _ = escKey.register(keyCode: 53, modifiers: 0)  // esc also cancels while it is being processed
     overlay.state.mode = .processing
+    overlay.show()  // a quick release never showed the pill, so "Working…" needs it too
     let spoke = listeningSince.map { Date().timeIntervalSince($0) } ?? 0
     listeningSince = nil
     processing = Task {
@@ -380,12 +399,17 @@ final class DictationModel: ObservableObject {
     if phase == .processing {  // esc while it is being processed: drop it, paste nothing
       processing?.cancel()
       processing = nil
+      recorder.cancel()  // frees the recorder (and its audio file) for the next recording
       escKey.unregister()
       silencer.restore()
       phase = .idle
       overlay.hide()
       endTest()
       return
+    }
+    if starting {  // still getting ready: make begin() give up instead of starting to listen afterwards
+      abortStart = true
+      stopAfterStart = false
     }
     guard phase == .listening else { return }
     escKey.unregister()

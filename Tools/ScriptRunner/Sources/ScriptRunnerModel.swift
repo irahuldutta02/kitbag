@@ -245,12 +245,14 @@ final class ScriptRunnerModel: ObservableObject {
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
     field.stringValue = script.name
     guard let typed = ask(String(localized: "Rename \(script.name)"), accessory: field, field: field, action: String(localized: "Rename")),
-      typed != script.name
+      !typed.isEmpty
     else { return }
     guard let name = ScriptLibrary.fileName(typed, language: script.language) else {
       notice = String(localized: "That name can't be used for a file.")
       return
     }
+    // "foo" for foo.py is the same file: the extension is added before comparing.
+    guard name != script.url.lastPathComponent else { return }
     let target = script.url.deletingLastPathComponent().appendingPathComponent(name)
     do {
       try FileManager.default.moveItem(at: script.url, to: target)

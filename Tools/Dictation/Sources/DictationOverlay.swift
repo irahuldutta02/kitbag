@@ -9,8 +9,23 @@ final class OverlayState: ObservableObject {
     case listening, processing
     case message(String, error: Bool)
   }
-  @Published var mode: Mode = .listening
+  @Published var mode: Mode = .listening {
+    didSet { if mode != oldValue { announce(mode) } }
+  }
   @Published var levels: [Float] = Array(repeating: 0, count: 28)
+
+  /// The pill ignores the mouse and never takes focus, so VoiceOver would otherwise miss every change.
+  private func announce(_ mode: Mode) {
+    let text: String
+    switch mode {
+    case .listening: text = String(localized: "Listening")
+    case .processing: text = String(localized: "Working")
+    case .message(let message, _): text = message
+    }
+    NSAccessibility.post(
+      element: NSApp as Any, notification: .announcementRequested,
+      userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+  }
 
   func push(_ level: Float) {
     levels.removeFirst()

@@ -82,11 +82,31 @@ private final class MeasureView: NSView {
     if event.keyCode == 53 { onFinish?(nil, 1) }  // Esc
   }
 
+  /// Tells the user what to do before they have started dragging.
+  private func drawHint() {
+    let text = NSAttributedString(
+      string: String(localized: "Drag to measure an area  ·  Esc to cancel"),
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 14, weight: .medium),
+        .foregroundColor: NSColor.white,
+      ])
+    let size = text.size()
+    let box = NSRect(
+      x: bounds.midX - size.width / 2 - 14, y: bounds.maxY - 90,
+      width: size.width + 28, height: size.height + 16)
+    NSColor.black.withAlphaComponent(0.78).setFill()
+    NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10).fill()
+    text.draw(at: NSPoint(x: box.minX + 14, y: box.minY + 8))
+  }
+
   override func draw(_ dirtyRect: NSRect) {
     // A faint dim also makes the window catch mouse events.
     NSColor.black.withAlphaComponent(0.15).setFill()
     bounds.fill()
-    guard let r = selection else { return }
+    guard let r = selection else {
+      drawHint()
+      return
+    }
     NSColor.clear.setFill()
     r.fill(using: .copy)
     NSColor.controlAccentColor.setStroke()

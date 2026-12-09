@@ -32,6 +32,11 @@ public struct KeyShortcut: Equatable, Sendable {
     return m
   }
 
+  /// A global shortcut needs ⌘, ⌃ or ⌥; Shift alone would take over capital letters everywhere.
+  public static func isUsableGlobally(_ modifiers: UInt32) -> Bool {
+    modifiers & UInt32(cmdKey | controlKey | optionKey) != 0
+  }
+
   /// A readable name for the key of a key-down event.
   public static func label(for event: NSEvent) -> String {
     let named: [Int: String] = [
@@ -84,6 +89,7 @@ public struct ShortcutRecorderRow: View {
   let title: LocalizedStringKey
   let current: KeyShortcut?
   let defaultShortcut: KeyShortcut
+  let allowsClear: Bool
   let onPause: (Bool) -> Void
   let onSet: (KeyShortcut?) -> Bool
 
@@ -93,12 +99,14 @@ public struct ShortcutRecorderRow: View {
     _ title: LocalizedStringKey,
     current: KeyShortcut?,
     defaultShortcut: KeyShortcut,
+    allowsClear: Bool = true,
     onPause: @escaping (Bool) -> Void,
     onSet: @escaping (KeyShortcut?) -> Bool
   ) {
     self.title = title
     self.current = current
     self.defaultShortcut = defaultShortcut
+    self.allowsClear = allowsClear
     self.onPause = onPause
     self.onSet = onSet
   }
@@ -131,7 +139,7 @@ public struct ShortcutRecorderRow: View {
             }
             .controlSize(.small)
           }
-          if current != nil && !box.recording {
+          if allowsClear && current != nil && !box.recording {
             Button("Clear") {
               box.errorMessage = nil
               _ = onSet(nil)
@@ -161,8 +169,9 @@ public struct ShortcutRecorderRow: View {
         return nil
       }
       let mods = KeyShortcut.carbonModifiers(e.modifierFlags)
-      guard mods != 0 else {
+      guard KeyShortcut.isUsableGlobally(mods) else {
         NSSound.beep()
+        box.errorMessage = String(localized: "Include ⌘, ⌃ or ⌥ so the shortcut doesn't get in the way of typing.")
         return nil
       }
       let next = KeyShortcut(

@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     DictationRivals.install()
+    AppearancePreference.shared.apply()
+    if DockPreference.shared.on { NSApp.setActivationPolicy(.regular) }
     Diagnostics.shared.contextProvider = { [weak self] in
       guard let self else { return [] }
       let on = self.manager.enabledTools.map(\.descriptor.id).sorted().joined(separator: ", ")
@@ -126,11 +128,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         self?.openSettings(page: page)
       }
     }
-    // The menu's own shortcut opens it under its menu bar icon. Always the panel: a popover opened
-    // from the keyboard can be dismissed at once and doesn't take the keys typed next.
+    // The menu's own shortcut opens it under its menu bar icon. Use the native popover on desktop
+    // so an auto-hidden menu bar reveals itself; fall back to the floating panel in full-screen Spaces.
     MenuShortcut.shared.start { [weak self] in
       guard let self else { return }
-      self.isMenuShown ? self.closeMenu() : self.showFloatingPanel()
+      if self.isMenuShown {
+        self.closeMenu()
+      } else if self.frontAppIsFullScreen() {
+        self.showFloatingPanel()
+      } else {
+        self.show(activate: true)
+      }
     }
     installTabKeys()
     popover.behavior = .transient
@@ -158,8 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     let drop = StatusDropView(frame: button.bounds)
     drop.autoresizingMask = [.width, .height]
     drop.onDragEnter = { [weak self] in
-      self?.state.dropMode = true
-      self?.show()
+      self?.show(dropMode: true)
     }
     button.addSubview(drop)
   }
@@ -224,9 +231,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     return host
   }
 
-  private func show() {
+  private func show(activate: Bool = false, dropMode: Bool = false) {
     closeFloatingPanel()
+    if dropMode { state.dropMode = true }  // after closing the panel, which resets it
     guard !popover.isShown, let button = statusItem.button else { return }
+    if activate {
+      NSApp.activate(ignoringOtherApps: true)
+      NSMenu.setMenuBarVisible(true)
+    }
     // Content is built only now and released on close.
     let host = makePopoverHost()
     popover.contentViewController = host
@@ -429,6 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       w.isMovableByWindowBackground = true
       // No native full screen: it hides the window buttons. The green button zooms the window instead.
       w.collectionBehavior.insert(.fullScreenNone)
+      w.collectionBehavior.insert(.moveToActiveSpace)  // opens where you are, not on another desktop
       let toolbar = NSToolbar(identifier: "KitbagToolbar")
       toolbar.delegate = self
       toolbar.displayMode = .iconOnly
@@ -436,14 +449,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       w.toolbarStyle = .unified
       w.titlebarSeparatorStyle = .none
       w.setContentSize(NSSize(width: 900, height: 620))
+      w.center()  // first-run position; a saved position (restored below) wins
       w.setFrameAutosaveName("KitbagWindow2")
       w.isReleasedWhenClosed = false
       w.animationBehavior = .none
       w.delegate = self
-      w.center()
       settingsWindow = w
     }
-    NSApp.setActivationPolicy(.regular)  // show in the Dock while the app window is open
+    DockPreference.shared.apply(windowOpen: true)  // show in the Dock while the app window is open
     NSApp.dockTile.contentView = nil  // use the app's own icon, same as in Applications
     NSApp.dockTile.display()
     NSApp.activate(ignoringOtherApps: true)
@@ -478,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     appearanceObservation = nil
     NSApp.dockTile.contentView = nil
     NSApp.dockTile.display()
-    NSApp.setActivationPolicy(.accessory)  // back to menu-bar only
+    DockPreference.shared.apply(windowOpen: false)  // back to menu-bar only, unless kept in the Dock
   }
 }
 
@@ -510,8 +523,14 @@ private final class StatusDropView: NSView {
 }
 
 final class PopoverState: ObservableObject {
-  @Published var selected: String?
+  private static let lastTabKey = "kitbag.menu.lastTab"
+  /// The open tab, remembered between launches.
+  @Published var selected: String? {
+    didSet { UserDefaults.standard.set(selected, forKey: Self.lastTabKey) }
+  }
   @Published var dropMode = false  // files are being dragged: only drop-capable tabs
+
+  init() { selected = UserDefaults.standard.string(forKey: Self.lastTabKey) }
 
   /// The tabs the menu is showing, in order.
   @MainActor func tabs(in manager: ToolManager) -> [(descriptor: ToolDescriptor, tool: any KitbagTool)] {
@@ -604,10 +623,10 @@ struct PopoverView: View {
             .foregroundStyle(.tertiary)
           Text("No tools enabled")
             .font(.callout.weight(.medium))
-          Text("Turn on the utilities you want in Settings.")
+          Text("Open a tool's page in Settings and switch it on.")
             .font(.caption)
             .foregroundStyle(.secondary)
-          Button("Open Settings") { openSettings("general") }
+          Button("Open Settings") { openSettings("fileshelf") }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
@@ -629,7 +648,23 @@ struct PopoverView: View {
               .font(.caption)
               .foregroundStyle(KitbagUI.danger)
               .fixedSize(horizontal: false, vertical: true)
+              .textSelection(.enabled)
             Spacer(minLength: 0)
+            Button {
+              openSettings(d.id)
+            } label: {
+              Text("Details").font(.caption.weight(.medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            Button {
+              manager.dismissError(d.id)
+            } label: {
+              Image(systemName: "xmark").font(.caption2.bold()).frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Dismiss")
           }
           .padding(.horizontal, 10)
           .padding(.vertical, 7)
@@ -675,7 +710,7 @@ struct PopoverView: View {
         }
         .buttonStyle(.plain)
         .hoverHighlight(cornerRadius: 6, tint: KitbagUI.danger)
-        .keyboardShortcut("q")
+        .help("Quit Kitbag")
       }
       .font(.callout)
       .foregroundStyle(.secondary)
@@ -686,6 +721,7 @@ struct PopoverView: View {
     .frame(width: 380)
     .frame(maxHeight: .infinity, alignment: .top)
     .background { GlassTint().ignoresSafeArea() }  // follows Settings ▸ Surface translucency
+    .overlay(alignment: .bottom) { ToastOverlay() }
     .onAppear { manager.setVisibleTool(currentID) }
     .onChange(of: currentID) { _, new in manager.setVisibleTool(new) }
   }
@@ -709,7 +745,10 @@ struct PopoverView: View {
         .contentShape(Capsule())
     }
     .buttonStyle(PressableStyle())
-    .help(index < 9 ? "\(Text(descriptor.name)) (⌘\(index + 1))" : "\(Text(descriptor.name))")
+    .help(
+      index < 9
+        ? "\(Text(descriptor.name)) (⌘\(index + 1), or ⌥⌘← ⌥⌘→ to move between tabs)"
+        : "\(Text(descriptor.name)) (⌥⌘← ⌥⌘→ to move between tabs)")
     .accessibilityLabel(Text(descriptor.name))
     .accessibilityAddTraits(on ? .isSelected : [])
 

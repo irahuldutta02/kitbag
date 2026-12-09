@@ -64,7 +64,7 @@ struct AppsView: View {
       Toggle(app.name, isOn: Binding(get: { on }, set: { model.set(app, on: $0) }))
         .labelsHidden()
         .toggleStyle(.switch)
-        .controlSize(.mini)
+        .controlSize(.small)
         .disabled(!installed || model.busy.contains(app.id))
     }
     .padding(.horizontal, 4)

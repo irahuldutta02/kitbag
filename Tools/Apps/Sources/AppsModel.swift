@@ -106,7 +106,13 @@ final class AppsModel: ObservableObject {
   }
 
   func setWindowAllowed(_ app: ManagedApp, _ on: Bool) {
-    if on { windowAllowed.insert(app.id) } else { windowAllowed.remove(app.id) }
+    if on {
+      windowAllowed.insert(app.id)
+      guardTasks[app.id]?.cancel()  // allowed now: stop putting its window away
+      guardTasks[app.id] = nil
+    } else {
+      windowAllowed.remove(app.id)
+    }
     defaults.set(Array(windowAllowed), forKey: "kitbag.apps.windowAllowed")
   }
 
@@ -157,7 +163,11 @@ final class AppsModel: ObservableObject {
   func refresh() {
     running = Set(Self.catalog.filter { isRunning($0) }.map(\.id))
     installed = Set(Self.catalog.filter { url($0).map { FileManager.default.fileExists(atPath: $0.path) } == true }.map(\.id))
-    for id in guarded where !running.contains(id) { guarded.remove(id) }  // it quit, so stop guarding
+    let quit = guarded.filter { !running.contains($0) }  // it quit, so stop guarding
+    if !quit.isEmpty {
+      guarded.subtract(quit)
+      defaults.set(Array(guarded), forKey: "kitbag.apps.guarded")
+    }
   }
 
   // MARK: Keeping a background app's window out of the way
@@ -189,24 +199,28 @@ final class AppsModel: ObservableObject {
   }
 
   /// Dismisses the app's window for a couple of seconds, since it may open a moment after it activates.
-  private func keepAway(_ app: ManagedApp, rounds: Int = 10) {
+  private func keepAway(_ app: ManagedApp, rounds: Int = 10, interval: UInt64 = 250_000_000) {
     guardTasks[app.id]?.cancel()
     guardTasks[app.id] = Task { [weak self] in
       for _ in 0..<rounds {
-        guard let self, !Task.isCancelled else { return }
+        // Stops as soon as the app quits, is allowed to show its window, or Kitbag stops watching.
+        guard let self, !Task.isCancelled, self.guarded.contains(app.id), !self.windowAllowed.contains(app.id)
+        else { return }
         for running in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID) {
-          self.putAway(running)
+          await self.putAway(running)
         }
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await Task.sleep(nanoseconds: interval)
       }
     }
   }
 
-  private func putAway(_ app: NSRunningApplication) {
+  private func putAway(_ app: NSRunningApplication) async {
     let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     if AXIsProcessTrusted() {
-      // Close only its big window; the small dictation indicator stays where it is.
-      WindowCloser.closeMainWindows(of: app.processIdentifier)
+      // Close only its big window; the small dictation indicator stays where it is. Talking to
+      // another app's windows can take a while when it is busy, so not on the main thread.
+      let pid = app.processIdentifier
+      _ = await Task.detached { WindowCloser.closeMainWindows(of: pid) }.value
     } else if frontmost {
       app.hide()  // no Accessibility access: hiding is all that's possible
     }
@@ -254,19 +268,19 @@ final class AppsModel: ObservableObject {
         config.hides = app.background
         do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config) } catch {
           notice = error.localizedDescription
+          return  // it didn't start: nothing to wait for, nothing to guard
         }
         // Apps that still open a window while starting are put away again, for a few seconds.
         if app.background && !windowAllowed.contains(app.id) {
           setGuarded(app, true)
-          for _ in 0..<15 {
-            for r in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID) { putAway(r) }
-            try? await Task.sleep(nanoseconds: 300_000_000)
-          }
+          keepAway(app, rounds: 15, interval: 300_000_000)
         }
         await wait(app, running: true)
         if app.background { setGuarded(app, true) }
       } else {
         setGuarded(app, false)
+        guardTasks[app.id]?.cancel()
+        guardTasks[app.id] = nil
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
         apps.forEach { $0.terminate() }
         await wait(app, running: false)

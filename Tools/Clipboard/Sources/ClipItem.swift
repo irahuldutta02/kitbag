@@ -79,8 +79,11 @@ enum ClipPasteboard {
     if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
       as? [URL], !urls.isEmpty
     {
+      let paths = urls.map(\.path).joined(separator: "\n")
+      // The index only keeps the start of long text; a long file list must stay whole to paste correctly.
+      let full: [String: Data] = paths.utf16.count > indexedTextLimit ? [plain: Data(paths.utf8)] : [:]
       return ClipCapture(
-        kind: .files, text: urls.map(\.path).joined(separator: "\n"), payload: [:],
+        kind: .files, text: paths, payload: full,
         detail: urls.count == 1 ? "1 file" : "\(urls.count) files")
     }
 
@@ -122,7 +125,7 @@ enum ClipPasteboard {
     let fullText = payload?[plain].map { String(decoding: $0, as: UTF8.self) } ?? item.text
     switch item.kind {
     case .files where !plainText:
-      pb.writeObjects(item.text.split(separator: "\n").map { URL(fileURLWithPath: String($0)) as NSURL })
+      pb.writeObjects(fullText.split(separator: "\n").map { URL(fileURLWithPath: String($0)) as NSURL })
     case .image:
       let entry = NSPasteboardItem()
       for (type, data) in payload ?? [:] { entry.setData(data, forType: .init(type)) }

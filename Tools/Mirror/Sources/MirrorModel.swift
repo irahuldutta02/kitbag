@@ -12,7 +12,19 @@ final class MirrorModel: ObservableObject {
 
   let session = AVCaptureSession()
   private let queue = DispatchQueue(label: "kitbag.mirror.session")
-  private var configured = false
+  private var startTask: Task<Void, Never>?
+  private var run: Run?
+  private var errorObserver: NSObjectProtocol?
+
+  /// One attempt to start the camera. `stop()` marks it cancelled, which the work on the session
+  /// queue checks before it turns the camera on (and right after), so a window closed in the middle
+  /// of starting never leaves the camera running.
+  private final class Run: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func cancel() { lock.lock(); flag = true; lock.unlock() }
+  }
 
   static func openCameraSettings() {
     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
@@ -23,39 +35,79 @@ final class MirrorModel: ObservableObject {
   func start() {
     guard state != .running, state != .starting else { return }
     state = .starting
-    Task {
+    let attempt = Run()
+    run = attempt
+    startTask = Task { [weak self] in
+      guard let self else { return }
       switch AVCaptureDevice.authorizationStatus(for: .video) {
       case .authorized: break
       case .notDetermined:
-        guard await AVCaptureDevice.requestAccess(for: .video) else { return state = .denied }
-      default: return state = .denied
+        let granted = await AVCaptureDevice.requestAccess(for: .video)
+        guard !attempt.cancelled else { return }
+        guard granted else { return self.state = .denied }
+      default: return self.state = .denied
       }
+      guard !attempt.cancelled else { return }
       guard let device = AVCaptureDevice.default(for: .video)
         ?? AVCaptureDevice.DiscoverySession(
           deviceTypes: [.builtInWideAngleCamera, .external], mediaType: .video, position: .unspecified
         ).devices.first
-      else { return state = .noCamera }
+      else { return self.state = .noCamera }
+      self.watchForErrors()
 
-      if !configured {
-        session.beginConfiguration()
-        session.sessionPreset = .high
-        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
-          session.commitConfiguration()
-          return state = .failed
+      // The session is configured, started and stopped only on its own queue.
+      let s = self.session
+      let result: State = await withCheckedContinuation { (c: CheckedContinuation<State, Never>) in
+        self.queue.async {
+          guard !attempt.cancelled else { return c.resume(returning: .idle) }
+          // A different (or unplugged) camera than last time: swap the input.
+          let current = s.inputs.compactMap { $0 as? AVCaptureDeviceInput }
+          if current.count != 1 || current[0].device.uniqueID != device.uniqueID || !current[0].device.isConnected {
+            s.beginConfiguration()
+            current.forEach { s.removeInput($0) }
+            s.sessionPreset = .high
+            guard let input = try? AVCaptureDeviceInput(device: device), s.canAddInput(input) else {
+              s.commitConfiguration()
+              return c.resume(returning: .failed)
+            }
+            s.addInput(input)
+            s.commitConfiguration()
+          }
+          s.startRunning()
+          if attempt.cancelled {
+            s.stopRunning()
+            return c.resume(returning: .idle)
+          }
+          c.resume(returning: s.isRunning ? .running : .failed)
         }
-        session.addInput(input)
-        session.commitConfiguration()
-        configured = true
       }
-      let s = session
-      queue.async { s.startRunning() }
-      state = .running
+      guard !attempt.cancelled else { return }
+      self.state = result
     }
   }
 
   func stop() {
+    run?.cancel()
+    run = nil
+    startTask?.cancel()
+    startTask = nil
+    if let errorObserver { NotificationCenter.default.removeObserver(errorObserver) }
+    errorObserver = nil
     let s = session
-    queue.async { if s.isRunning { s.stopRunning() } }
+    queue.async { s.stopRunning() }  // after any start already queued, so the last word is "off"
     if state != .denied && state != .noCamera && state != .failed { state = .idle }
+  }
+
+  /// Another app taking the camera, or it being unplugged, stops the session: say so.
+  private func watchForErrors() {
+    if let errorObserver { NotificationCenter.default.removeObserver(errorObserver) }
+    errorObserver = NotificationCenter.default.addObserver(
+      forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.state == .running || self.state == .starting else { return }
+        self.state = .failed
+      }
+    }
   }
 }

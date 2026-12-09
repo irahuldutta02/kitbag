@@ -143,3 +143,123 @@ import Testing
     m.deleteGroup(g)
   }
 }
+
+@MainActor @Suite struct GitHubModelTests {
+  @Test func parsesStatusJSONWithMultipleAccountsAndHosts() {
+    let json = """
+      {
+        "hosts": {
+          "github.com": [
+            {
+              "state": "success",
+              "active": false,
+              "host": "github.com",
+              "login": "work-account",
+              "tokenSource": "keyring",
+              "scopes": "repo, read:org",
+              "gitProtocol": "ssh"
+            },
+            {
+              "state": "success",
+              "active": true,
+              "host": "github.com",
+              "login": "personal",
+              "tokenSource": "keyring",
+              "scopes": "gist, repo",
+              "gitProtocol": "https"
+            }
+          ],
+          "github.company.com": [
+            {
+              "state": "error",
+              "active": true,
+              "host": "github.company.com",
+              "login": "corp-user"
+            }
+          ]
+        }
+      }
+      """
+    let parsed = GitHubModel.parseStatusJSON(json)
+    #expect(parsed != nil)
+    let sorted = GitHubModel.sortAccounts(parsed!)
+    #expect(sorted.map(\.login) == ["personal", "work-account", "corp-user"])
+    #expect(sorted[0].active)
+    #expect(sorted[0].isHealthy)
+    #expect(!sorted[1].active)
+    #expect(sorted[1].gitProtocol == "ssh")
+    #expect(!sorted[2].isHealthy)
+    #expect(!sorted[2].isDefaultHost)
+  }
+
+  @Test func parsesPlainTextStatusFallback() {
+    let text = """
+      github.com
+        ✓ Logged in to github.com account alice (keyring)
+        - Active account: true
+        - Git operations protocol: https
+        - Token: gho_****
+        - Token scopes: 'gist', 'repo'
+
+        ✓ Logged in to github.com account bob (keyring)
+        - Active account: false
+        - Git operations protocol: ssh
+      """
+    let accounts = GitHubModel.parseStatusText(text)
+    #expect(accounts.count == 2)
+    #expect(accounts[0].login == "alice")
+    #expect(accounts[0].active)
+    #expect(accounts[0].gitProtocol == "https")
+    #expect(accounts[1].login == "bob")
+    #expect(!accounts[1].active)
+    #expect(accounts[1].gitProtocol == "ssh")
+  }
+
+  @Test func parsesDeviceCodeAndVersionAndHost() {
+    let loginOut = """
+      ! First copy your one-time code: A1B2-C3D4
+      Press Enter to open https://github.com/login/device in your browser...
+      """
+    let parsed = GitHubModel.parseDeviceCode(loginOut)
+    #expect(parsed?.code == "A1B2-C3D4")
+    #expect(parsed?.url == "https://github.com/login/device")
+    #expect(GitHubModel.parseVersion("gh version 2.106.1 (2026-12-03)\n") == "2.106.1")
+    #expect(GitHubModel.isValidHost("github.com"))
+    #expect(GitHubModel.isValidHost("ghe.example.internal"))
+    #expect(!GitHubModel.isValidHost("github.com; rm -rf /"))
+    #expect(!GitHubModel.isValidHost("localhost"))
+  }
+
+  @Test func quickSwitchTogglesBetweenTwoAndPrefersPreviousForThree() {
+    let suite = "kitbag.test.github.quickswitch"
+    let d = UserDefaults(suiteName: suite)!
+    d.removePersistentDomain(forName: suite)
+    let m = GitHubModel(defaults: d)
+
+    let a = GitHubModel.Account(
+      host: "github.com", login: "alice", active: true, state: "success",
+      gitProtocol: "https", tokenSource: "keyring", scopes: "")
+    let b = GitHubModel.Account(
+      host: "github.com", login: "bob", active: false, state: "success",
+      gitProtocol: "https", tokenSource: "keyring", scopes: "")
+    let c = GitHubModel.Account(
+      host: "github.com", login: "carol", active: false, state: "success",
+      gitProtocol: "https", tokenSource: "keyring", scopes: "")
+
+    m.setAccountsForTesting([a])
+    #expect(m.quickSwitchPair == nil)
+
+    m.setAccountsForTesting([a, b])
+    #expect(m.quickSwitchPair?.active.login == "alice")
+    #expect(m.quickSwitchPair?.other.login == "bob")
+
+    // With 3 accounts, remembers the previous active account for fast A <-> C toggling.
+    m.setAccountsForTesting([a, b, c])
+    m.recordPrevious(login: "carol", host: "github.com")
+    #expect(m.quickSwitchPair?.other.login == "carol")
+  }
+
+  @Test func githubLogoRenders() {
+    #expect(ServiceLogo.image(for: "github", size: 20) != nil)
+  }
+}

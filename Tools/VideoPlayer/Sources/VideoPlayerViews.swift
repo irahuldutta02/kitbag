@@ -151,7 +151,13 @@ struct VideoPlayerMenuView: View {
             SectionEyebrow("Continue Watching")
             Spacer()
             Button("Clear") {
-              model.clearRecents()
+              if Shell.confirm(
+                String(localized: "Clear Continue Watching?"),
+                String(localized: "This also forgets where you stopped in each video."),
+                action: String(localized: "Clear"))
+              {
+                model.clearRecents()
+              }
             }
             .buttonStyle(.plain)
             .font(.caption2.weight(.medium))
@@ -311,16 +317,19 @@ private struct RecentRow: View {
         .buttonStyle(.plain)
         .capsuleHoverHighlight()
         .help("Remove from recent list")
+        .accessibilityLabel("Remove \(item.name) from recent list")
       }
     }
     .padding(.horizontal, 6)
     .padding(.vertical, 5)
     .hoverHighlight(cornerRadius: 8)
     .onHover { hover.value = $0 }
+    .accessibilityAction(named: Text("Remove from recent list")) { onRemove() }
   }
 
   private static func fmt(_ seconds: Double) -> String {
-    let s = max(0, Int(seconds))
+    // Saved positions can be junk (huge or not a number); never trap converting them.
+    let s = seconds.isFinite ? Int(min(max(seconds, 0), VideoMediaEngine.maxSeconds)) : 0
     let h = s / 3600
     let m = (s % 3600) / 60
     let rem = s % 60
@@ -622,6 +631,8 @@ struct VideoPlayerSettingsView: View {
           } else {
             Button("Start") { model.startServerManually() }
               .controlSize(.small)
+              .disabled(!model.started)
+              .help(model.started ? "" : "Switch Video Player on to start the server.")
           }
         }
       }

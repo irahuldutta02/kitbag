@@ -41,7 +41,7 @@ struct ConvertPlan: Equatable {
 struct EstimateRow: Identifiable, Equatable {
   let id: UUID
   let name: String
-  let before: Int64
+  var before: Int64
   var after: Int64?
   var failed = false
 }
@@ -127,6 +127,8 @@ final class ShelfModel: ObservableObject {
   /// Whether the shelf shows its list of files (to remove one) instead of only the stack.
   @Published var listExpanded = false
   private var estimateTask: Task<Void, Never>?
+  /// Sizes on disk, worked out off the main thread (a folder means walking everything in it).
+  @Published private(set) var sizes: [UUID: Int64] = [:]
   /// A conversion waiting for the person to say where to save it.
   @Published private(set) var pendingConvert: ConvertRequest?
   private var convertTask: Task<Void, Never>?
@@ -212,12 +214,14 @@ final class ShelfModel: ObservableObject {
 
   func shutdown() {
     convertTask?.cancel()
+    estimateTask?.cancel()
     for id in Array(open.keys) { stopAccess(id) }
   }
 
   /// Re-resolves every bookmark: picks up moved files, flags deleted ones.
   func refresh() {
-    message = nil
+    // The message stays: it may be the result of a conversion the person came back to read.
+    let oldItems = items, oldMissing = missing
     var gone = Set<UUID>()
     for i in items.indices {
       if let url = resolve(at: i) {
@@ -227,7 +231,8 @@ final class ShelfModel: ObservableObject {
       }
     }
     missing = gone
-    save()
+    if items != oldItems || missing != oldMissing { save() }
+    updateSizes(refreshAll: true)
   }
 
   /// Small system icon from the already-resolved path; never touches the file system state.
@@ -240,8 +245,22 @@ final class ShelfModel: ObservableObject {
   }
 
   /// Size on disk of an item, if it can be found.
-  func fileSize(for id: UUID) -> Int64? {
-    url(forOpen: id).map { Self.fileSize($0) }
+  func fileSize(for id: UUID) -> Int64? { sizes[id] }
+
+  /// Measures what is missing from `sizes` (or everything) in the background.
+  private func updateSizes(refreshAll: Bool = false) {
+    let ids = Set(items.map(\.id))
+    sizes = sizes.filter { ids.contains($0.key) }
+    let wanted = items.compactMap { item in
+      url(forOpen: item.id).map { (id: item.id, url: $0) }
+    }.filter { refreshAll || sizes[$0.id] == nil }
+    guard !wanted.isEmpty else { return }
+    Task { [weak self] in
+      let measured = await Task.detached { wanted.map { ($0.id, Self.fileSize($0.url)) } }.value
+      guard let self else { return }
+      let still = Set(self.items.map(\.id))
+      for (id, size) in measured where still.contains(id) { self.sizes[id] = size }
+    }
   }
 
   /// Lets the person add files or folders with the standard open panel.
@@ -295,6 +314,7 @@ final class ShelfModel: ObservableObject {
   private func save() {
     defaults.set(try? JSONEncoder().encode(items), forKey: Self.storageKey)
     updateConvertOptions()
+    updateSizes()
   }
 
   private static func makeBookmark(_ url: URL) throws -> Data {
@@ -427,6 +447,13 @@ extension ShelfModel {
     }
   }
 
+  /// Runs `work` off the main thread; cancelling the caller's task cancels it too, so a long
+  /// conversion notices (`Task.isCancelled`) and stops instead of running to the end unseen.
+  nonisolated static func detached<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    let task = Task.detached(operation: work)
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+  }
+
   /// Really converts each file into a scratch folder to learn the true size, then deletes it.
   func startEstimate() {
     estimateTask?.cancel()
@@ -436,13 +463,11 @@ extension ShelfModel {
     var work: [(id: UUID, urls: [URL])] = []
     if request == .mergePDF {
       let parts = jobs(for: request)
-      rows = [EstimateRow(
-        id: UUID(), name: String(localized: "Combined PDF"),
-        before: parts.map { Self.fileSize($0.url) }.reduce(0, +))]
+      rows = [EstimateRow(id: UUID(), name: String(localized: "Combined PDF"), before: 0)]
       work = [(rows[0].id, parts.map(\.url))]
     } else {
       for file in jobs(for: request) {
-        rows.append(EstimateRow(id: file.id, name: file.url.lastPathComponent, before: Self.fileSize(file.url)))
+        rows.append(EstimateRow(id: file.id, name: file.url.lastPathComponent, before: 0))
         work.append((file.id, [file.url]))
       }
     }
@@ -451,7 +476,8 @@ extension ShelfModel {
     estimateTask = Task { [weak self] in
       for item in work {
         if Task.isCancelled { return }
-        let after: Int64? = await Task.detached {
+        let (before, after): (Int64, Int64?) = await Self.detached {
+          let before = item.urls.map(Self.fileSize).reduce(0, +)
           let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("kitbag-estimate-\(UUID().uuidString)", isDirectory: true)
           try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -460,12 +486,13 @@ extension ShelfModel {
             let outs = request == .mergePDF
               ? [try Converter.merge(item.urls, into: tmp).output]
               : try Self.process(request, item.urls[0], options, into: tmp, suffix: " ")
-            return outs.map(Self.fileSize).reduce(0, +)
-          } catch { return nil }
-        }.value
+            return (before, outs.map(Self.fileSize).reduce(0, +))
+          } catch { return (before, nil) }
+        }
         if Task.isCancelled { return }
         guard let self else { return }
         if let i = self.estimateRows.firstIndex(where: { $0.id == item.id }) {
+          self.estimateRows[i].before = before
           self.estimateRows[i].after = after
           self.estimateRows[i].failed = after == nil
         }
@@ -546,9 +573,9 @@ extension ShelfModel {
       var noGain = 0
       for (n, job) in jobs.enumerated() {
         if Task.isCancelled { break }
-        let result = await Task.detached { () -> Result<JobResult, Error> in
+        let result = await Self.detached { () -> Result<JobResult, Error> in
           Result { try Self.runJob(request, job.url, options, destination) }
-        }.value
+        }
         switch result {
         case .success(let r):
           if r.noGain { noGain += 1 } else {
@@ -558,6 +585,7 @@ extension ShelfModel {
             after += r.after
           }
         case .failure(let e):
+          if Task.isCancelled { break }  // stopped on purpose: not a failure of the file
           failed.append("“\(job.url.lastPathComponent)” \(e.localizedDescription)")
         }
         self?.converting?.done = n + 1
@@ -626,14 +654,22 @@ extension ShelfModel {
     message = nil
     converting = ConvertProgress(done: 0, total: 1, title: "PDF")
     convertTask = Task { [weak self] in
-      let result = await Task.detached { () -> Result<(URL, [String]), Error> in
+      let result = await Self.detached { () -> Result<(URL, [String]), Error> in
         Result {
           let m = try Converter.merge(
             files.map(\.url), into: try Self.outputFolder(for: files[0].url, destination))
           return (m.output, m.skipped)
         }
-      }.value
+      }
       guard let self else { return }
+      if Task.isCancelled {
+        // Nothing is revealed and no shelf item is removed for a merge that was cancelled.
+        if case .success(let (out, _)) = result { try? FileManager.default.removeItem(at: out) }
+        self.finish(
+          request: .mergePDF, options: ConvertOptions(), destination: destination, saved: [], sources: [],
+          failed: [], skipped: 0, noGain: 0, savedBytes: 0, cancelled: true)
+        return
+      }
       switch result {
       case .success(let (out, skipped)):
         self.finish(

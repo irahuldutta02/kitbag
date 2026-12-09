@@ -19,11 +19,21 @@ final class SnippetStore: ObservableObject {
       url
       ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Kitbag/snippets.json")
-    guard let data = try? Data(contentsOf: self.url) else { return }
-    do { snippets = try Snippet.read(data) } catch {
+    // No file yet is normal. A file that exists but can't be read is damaged: never write over it.
+    guard FileManager.default.fileExists(atPath: self.url.path) else { return }
+    do { snippets = try Snippet.read(try Data(contentsOf: self.url)) } catch {
       damaged = true
       message = String(localized: "Your saved snippets couldn't be read. They are left untouched.")
     }
+  }
+
+  /// True while the saved file couldn't be read; changes are refused so it isn't overwritten.
+  var isDamaged: Bool { damaged }
+
+  private func refuseWhileDamaged() -> Bool {
+    guard damaged else { return false }
+    message = String(localized: "Your saved snippets couldn't be read, so changes can't be saved. The file is left untouched.")
+    return true
   }
 
   func json() throws -> Data { try Snippet.json(snippets) }
@@ -34,6 +44,7 @@ final class SnippetStore: ObservableObject {
   }
 
   func upsert(_ s: Snippet) {
+    guard !refuseWhileDamaged() else { return }
     if let i = snippets.firstIndex(where: { $0.id == s.id }) {
       snippets[i] = s
     } else {
@@ -43,6 +54,7 @@ final class SnippetStore: ObservableObject {
   }
 
   func delete(_ id: UUID) {
+    guard !refuseWhileDamaged() else { return }
     snippets.removeAll { $0.id == id }
     save()
   }
@@ -51,6 +63,7 @@ final class SnippetStore: ObservableObject {
   /// `replacing` (an import), and is left out otherwise (restoring a backup).
   @discardableResult
   func merge(_ other: [Snippet], replacing: Bool) -> (added: Int, updated: Int) {
+    guard !refuseWhileDamaged() else { return (0, 0) }
     var added = 0
     var updated = 0
     for incoming in other {
@@ -88,6 +101,7 @@ final class SnippetStore: ObservableObject {
   // MARK: Import and export
 
   func importFile(_ url: URL) {
+    guard !refuseWhileDamaged() else { return }
     do {
       let result = merge(try Snippet.read(try Data(contentsOf: url)), replacing: true)
       message = String(localized: "Imported \(result.added) new, \(result.updated) updated.")

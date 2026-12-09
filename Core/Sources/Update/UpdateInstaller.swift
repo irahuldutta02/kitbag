@@ -95,7 +95,7 @@ public enum UpdateInstaller {
     OPEN="${KITBAG_OPEN:-/usr/bin/open}"
     log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
     running() {
-      if [ -n "$KITBAG_RUNNING_CHECK" ]; then "$KITBAG_RUNNING_CHECK"; else /usr/bin/pgrep -f "$APP/Contents/MacOS/" >/dev/null; fi
+      if [ -n "$KITBAG_RUNNING_CHECK" ]; then "$KITBAG_RUNNING_CHECK"; else /usr/bin/pgrep -f "$(printf '%s' "$APP/Contents/MacOS/" | /usr/bin/sed 's/[][\.*^$+?(){}|]/\\&/g')" >/dev/null; fi
     }
     rollback() {
       log "rolling back"

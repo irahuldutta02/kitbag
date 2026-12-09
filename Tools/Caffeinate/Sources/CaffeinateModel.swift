@@ -35,8 +35,9 @@ final class CaffeinateModel: ObservableObject {
   /// Starts a new session with the chosen duration.
   func begin(now: Date = Date()) throws {
     let end = minutes > 0 ? now.addingTimeInterval(Double(minutes) * 60) : nil
-    defaults.set(end?.timeIntervalSince1970 ?? 0, forKey: Self.untilKey)
     try run(until: end)
+    // Remembered only once the session really runs, so a failed start isn't resumed next launch.
+    defaults.set(end?.timeIntervalSince1970 ?? 0, forKey: Self.untilKey)
   }
 
   /// Picks up the session that was running when Kitbag quit. False if there is none left.
@@ -61,7 +62,7 @@ final class CaffeinateModel: ObservableObject {
   func setMinutes(_ value: Int) {
     minutes = value
     defaults.set(value, forKey: Self.minutesKey)
-    if running { try? begin() }
+    if running { try? begin() }  // a failure ends the session and switches the tool off
   }
 
   func setKeepDisplayOn(_ on: Bool) {
@@ -71,17 +72,22 @@ final class CaffeinateModel: ObservableObject {
   }
 
   private func run(until end: Date?) throws {
-    release()
     let type =
       keepDisplayOn
       ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep
+    // The new assertion first: the Mac must not be allowed to sleep in between.
+    var fresh = IOPMAssertionID(kIOPMNullAssertionID)
     let result = IOPMAssertionCreateWithName(
       type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-      "Kitbag Caffeinate" as CFString, &assertion)
+      "Kitbag Caffeinate" as CFString, &fresh)
     guard result == kIOReturnSuccess else {
-      running = false
+      // Can't keep the Mac awake any more, so don't claim to: clear everything and switch off.
+      self.end()
+      NotificationCenter.default.post(name: .kitbagStopTool, object: "caffeinate")
       throw CaffeinateError.refused
     }
+    release()
+    assertion = fresh
     running = true
     endDate = end
     timer?.invalidate()

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import KitbagCore
 import SwiftUI
 
@@ -25,8 +26,15 @@ final class ClipboardPopup {
   private var resignObserver: NSObjectProtocol?
   /// What the pop-up hangs from while it is open: the text cursor, or the mouse pointer.
   private var anchor = NSRect.zero
+  private var queryWatch: AnyCancellable?
 
-  init(model: ClipboardModel) { self.model = model }
+  init(model: ClipboardModel) {
+    self.model = model
+    // Typing in the search box changes how many rows there are, so the pop-up is resized to match.
+    queryWatch = state.$query.dropFirst().sink { [weak self] _ in
+      DispatchQueue.main.async { if self?.isShown == true { self?.place() } }
+    }
+  }
 
   var isShown: Bool { panel?.isVisible ?? false }
 
@@ -41,6 +49,7 @@ final class ClipboardPopup {
     anchor = CursorPopup.anchor()
     place()
     p.makeKeyAndOrderFront(nil)
+    p.focusSearchField()
     guard clickMonitor == nil else { return }
     clickMonitor = NSEvent.addGlobalMonitorForEvents(
       matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -58,6 +67,13 @@ final class ClipboardPopup {
     if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
     resignObserver = nil
     panel?.orderOut(nil)
+  }
+
+  /// Closes the pop-up and lets go of its window and view (which refer back to the model).
+  func teardown() {
+    close()
+    panel?.contentView = nil
+    panel = nil
   }
 
   private func place() {
@@ -85,7 +101,7 @@ final class ClipboardPopup {
       content: PopupView(
         model: model, state: state,
         choose: { [weak self] item, plain in self?.choose(item, plain: plain) }))
-    p.onKey = { [weak self] in self?.key($0) }
+    p.onKeyHandled = { [weak self] in self?.key($0) ?? false }
     return p
   }
 
@@ -96,12 +112,14 @@ final class ClipboardPopup {
 
   // MARK: Keyboard
 
-  private func key(_ e: NSEvent) {
-    handle(e)
-    if isShown { place() }
+  private func key(_ e: NSEvent) -> Bool {
+    let used = handle(e)
+    if used, isShown { place() }
+    return used
   }
 
-  private func handle(_ e: NSEvent) {
+  /// True if the key was used here; anything else (letters, paste, caret keys) goes to the search box.
+  private func handle(_ e: NSEvent) -> Bool {
     let items = model.filtered(state.query)
     let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
     let current = items.indices.contains(state.selection) ? items[state.selection] : nil
@@ -117,19 +135,14 @@ final class ClipboardPopup {
     case kVK_UpArrow: mods.contains(.command) ? move(-items.count) : move(-1)
     case kVK_PageDown: move(8)
     case kVK_PageUp: move(-8)
-    case kVK_Home: move(-items.count)
-    case kVK_End: move(items.count)
     case kVK_Tab: move(mods.contains(.shift) ? -1 : 1)
     case kVK_Return, kVK_ANSI_KeypadEnter:
       if let current { choose(current, plain: mods.contains(.option) || mods.contains(.shift)) }
     case kVK_Delete, kVK_ForwardDelete:
-      if mods.contains(.command) {
-        if let current {
-          model.delete(current.id)
-          state.selection = max(0, min(state.selection, items.count - 2))
-        }
-      } else if !state.query.isEmpty {
-        state.query.removeLast()
+      guard mods.contains(.command) else { return false }  // plain Delete edits the search text
+      if let current {
+        model.delete(current.id)
+        state.selection = max(0, min(state.selection, items.count - 2))
       }
     default:
       let typed = e.charactersIgnoringModifiers ?? ""
@@ -139,23 +152,26 @@ final class ClipboardPopup {
         } else if typed == "p", let current {
           model.togglePin(current.id)
           state.selection = model.filtered(state.query).firstIndex { $0.id == current.id } ?? 0
-        } else if typed == "c", let current {
+        } else if typed == "c", let current, !searchHasSelection {
           model.copy(current)
           close()
+        } else {
+          return false  // ⌘V, ⌘A, ⌘X, ⌘Z and the rest belong to the search box
         }
       } else if mods == .control, typed == "n" {
         move(1)
       } else if mods == .control, typed == "p" {
         move(-1)
-      } else if mods.subtracting(.shift).isEmpty, let chars = e.characters,
-        !chars.isEmpty,
-        chars.unicodeScalars.allSatisfy({
-          $0.value >= 0x20 && !(0xF700...0xF8FF).contains($0.value)
-        })
-      {
-        state.query += chars
+      } else {
+        return false  // letters and caret keys go to the search box
       }
     }
+    return true
+  }
+
+  /// True while some of the search text is selected, so ⌘C copies that text rather than the row.
+  private var searchHasSelection: Bool {
+    ((panel?.firstResponder as? NSTextView)?.selectedRange().length ?? 0) > 0
   }
 }
 
@@ -175,16 +191,9 @@ private struct PopupView: View {
         Image(systemName: "magnifyingglass")
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(state.query.isEmpty ? Color.secondary : Color.accentColor)
-        if state.query.isEmpty {
-          Text("Type to search clipboard…")
-            .font(.callout)
-            .foregroundStyle(.tertiary)
-        } else {
-          Text(state.query)
-            .font(.callout.weight(.medium))
-            .lineLimit(1)
-            .truncationMode(.head)
-        }
+          .accessibilityHidden(true)
+        AutoFocusField(
+          placeholder: String(localized: "Type to search clipboard…"), text: $state.query)
         Spacer(minLength: 4)
         if model.paused {
           HStack(spacing: 4) {
@@ -195,12 +204,9 @@ private struct PopupView: View {
           .padding(.vertical, 2)
           .background(KitbagUI.warning.opacity(0.14), in: Capsule())
         }
-        Text("\(items.count)")
-          .font(.caption2.weight(.semibold).monospacedDigit())
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 6.5)
-          .padding(.vertical, 2)
-          .background(Color.primary.opacity(0.07), in: Capsule())
+        Pill(verbatim: "\(items.count)")
+          .monospacedDigit()
+          .accessibilityLabel("\(items.count) items")
       }
       .padding(.horizontal, 14)
       .frame(height: 42)
@@ -233,6 +239,15 @@ private struct PopupView: View {
                   }
                 }
                 .onTapGesture { choose(item, false) }
+                .contextMenu {
+                  Button("Paste") { choose(item, false) }
+                  Button("Paste as Plain Text") { choose(item, true) }
+                  Divider()
+                  Button(item.pinned ? "Unpin" : "Pin to Top") { model.togglePin(item.id) }
+                  Button("Delete", role: .destructive) { model.delete(item.id) }
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(named: "Paste as plain text") { choose(item, true) }
                 .id(item.id)
               }
             }
@@ -264,10 +279,8 @@ private struct PopupView: View {
           hint("↵", "Paste")
           hint("⌥↵", "Plain")
           hint("⌘P", "Pin")
-          hint("⌘⌫", "Del")
         }
         .fixedSize()
-        .layoutPriority(1)
       }
       .padding(.horizontal, 12)
       .frame(height: 32)
@@ -307,6 +320,8 @@ struct ClipRow: View {
   let item: ClipItem
   var selected = false
   var badge: String?
+  /// A second line (source app and age), for lists with room for it.
+  var detail: String?
 
   var body: some View {
     HStack(spacing: 9) {
@@ -322,11 +337,19 @@ struct ClipRow: View {
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
           )
       }
-      Text(item.title)
-        .font(.callout)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .foregroundStyle(selected ? Color.white : Color.primary)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(item.title)
+          .font(.callout)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .foregroundStyle(selected ? Color.white : Color.primary)
+        if let detail {
+          Text(detail)
+            .font(.caption2)
+            .lineLimit(1)
+            .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+        }
+      }
       Spacer(minLength: 4)
       if item.pinned {
         Image(systemName: "pin.fill")
@@ -340,7 +363,7 @@ struct ClipRow: View {
       }
     }
     .padding(.horizontal, 8)
-    .frame(height: item.kind == .image ? 46 : 30)
+    .frame(height: item.kind == .image ? 46 : (detail == nil ? 30 : 38))
     .background {
       if selected {
         RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
@@ -378,5 +401,43 @@ private struct ClipThumb: View {
         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
     )
     .task(id: item.id) { box.image = await model.thumbnail(item) }
+  }
+}
+
+/// A real, focused text field for the pop-up: caret, selection, paste and input methods all work.
+private struct AutoFocusField: NSViewRepresentable {
+  let placeholder: String
+  @Binding var text: String
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  func makeNSView(context: Context) -> NSTextField {
+    let tf = NSTextField()
+    tf.isBordered = false
+    tf.drawsBackground = false
+    tf.focusRingType = .none
+    tf.font = .systemFont(ofSize: NSFont.systemFontSize(for: .regular) - 1, weight: .medium)
+    tf.placeholderString = placeholder
+    tf.lineBreakMode = .byTruncatingHead
+    tf.usesSingleLineMode = true
+    tf.cell?.isScrollable = true
+    tf.delegate = context.coordinator
+    tf.setAccessibilityLabel(placeholder)
+    return tf
+  }
+
+  func updateNSView(_ tf: NSTextField, context: Context) {
+    context.coordinator.parent = self
+    if tf.stringValue != text { tf.stringValue = text }
+  }
+
+  final class Coordinator: NSObject, NSTextFieldDelegate {
+    var parent: AutoFocusField
+    init(_ parent: AutoFocusField) { self.parent = parent }
+
+    func controlTextDidChange(_ obj: Notification) {
+      guard let tf = obj.object as? NSTextField, parent.text != tf.stringValue else { return }
+      parent.text = tf.stringValue
+    }
   }
 }

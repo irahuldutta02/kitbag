@@ -3,9 +3,11 @@ import KitbagCore
 import SwiftUI
 
 private func bytes(_ v: UInt64, memory: Bool = false) -> String {
-  ByteCountFormatter.string(fromByteCount: Int64(v), countStyle: memory ? .memory : .file)
+  ByteCountFormatter.string(fromByteCount: Int64(clamping: v), countStyle: memory ? .memory : .file)
 }
-private func rate(_ v: Double) -> String { bytes(UInt64(max(0, v))) + "/s" }
+private func rate(_ v: Double) -> String {
+  bytes(v.isFinite && v > 0 ? UInt64(min(v, Double(Int64.max))) : 0) + "/s"
+}
 private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 
 struct MonitorView: View {
@@ -401,7 +403,6 @@ private struct ProcessList: View {
               }
             }
           }
-          .padding(.trailing, 10)
         }
         .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
         .scrollIndicators(.visible)

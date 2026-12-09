@@ -41,7 +41,7 @@ final class RunSession: ObservableObject, Identifiable {
 
   private var processGroup: pid_t? {
     let pid = terminal.process.shellPid
-    return running && pid > 0 ? pid : nil
+    return running && pid > 0 && terminal.process.running && !terminal.hasExited ? pid : nil
   }
 
   /// Like pressing Control-C, then more firmly if the script ignores it.

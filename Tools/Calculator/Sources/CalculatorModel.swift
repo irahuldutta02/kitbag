@@ -6,6 +6,8 @@ final class CalculatorModel: ObservableObject {
   /// Finished calculations, newest first.
   @Published private(set) var history: [(expression: String, result: String)] = []
 
+  func clearHistory() { history.removeAll() }
+
   /// Live answer while typing; nil when the expression isn't complete yet.
   var preview: String? {
     guard !expression.isEmpty, let v = CalculatorEngine.evaluate(expression) else { return nil }

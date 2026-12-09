@@ -24,6 +24,7 @@ final class KeyboardLock: ObservableObject {
   private var source: CFRunLoopSource?
   private var timer: Timer?
   private var observers: [NSObjectProtocol] = []
+  private var distributedObservers: [NSObjectProtocol] = []
   private var deadline = Date()
 
   init() {
@@ -62,6 +63,13 @@ final class KeyboardLock: ObservableObject {
           MainActor.assumeIsolated { self?.unlock() }
         })
     }
+    // The Lock Screen shortcut (⌃⌘Q) leaves the display awake, so no sleep notice comes: this one does.
+    distributedObservers.append(
+      DistributedNotificationCenter.default().addObserver(
+        forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.unlock() }
+      })
   }
 
   func unlock() {
@@ -69,6 +77,8 @@ final class KeyboardLock: ObservableObject {
     timer = nil
     observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     observers = []
+    distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+    distributedObservers = []
     if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
     if let tap {
       CGEvent.tapEnable(tap: tap, enable: false)
@@ -93,7 +103,8 @@ final class KeyboardLock: ObservableObject {
     let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1) }
     let callback: CGEventTapCallBack = { _, type, event, refcon in
       if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let refcon {
+        // Only a timeout is the system's doing; a tap switched off on purpose stays off.
+        if type == .tapDisabledByTimeout, let refcon {
           let lock = Unmanaged<KeyboardLock>.fromOpaque(refcon).takeUnretainedValue()
           MainActor.assumeIsolated { lock.reenable() }
         }
@@ -110,15 +121,20 @@ final class KeyboardLock: ObservableObject {
         eventsOfInterest: mask, callback: callback,
         userInfo: Unmanaged.passUnretained(self).toOpaque())
     else { return false }
+    guard let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+      CFMachPortInvalidate(port)
+      return false
+    }
     tap = port
-    source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
-    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    source = runLoopSource
+    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
     CGEvent.tapEnable(tap: port, enable: true)
     return true
   }
 
   private func reenable() {
-    if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    guard locked, let tap else { return }
+    CGEvent.tapEnable(tap: tap, enable: true)
   }
 
   /// Keys are swallowed; of the system events only the media keys are, the rest pass through.

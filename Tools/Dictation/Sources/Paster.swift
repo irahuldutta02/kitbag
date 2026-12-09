@@ -7,9 +7,10 @@ enum Paster {
   /// Returns true if it was pasted. Without Accessibility access the text stays on the clipboard instead.
   static func paste(_ text: String) -> Bool {
     let pb = NSPasteboard.general
+    // Items whose data can't be read (promised, not delivered) are dropped, not restored as empty entries.
     let saved: [[(NSPasteboard.PasteboardType, Data)]] = (pb.pasteboardItems ?? []).map { item in
       item.types.compactMap { t in item.data(forType: t).map { (t, $0) } }
-    }
+    }.filter { !$0.isEmpty }
     pb.clearContents()
     pb.setString(text, forType: .string)
     // Marks this as a passing copy, so clipboard histories (Kitbag's own included) don't keep it.
@@ -24,13 +25,17 @@ enum Paster {
       e?.post(tap: .cghidEventTap)
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-      guard pb.changeCount == ours, !saved.isEmpty else { return }
+      guard pb.changeCount == ours else { return }  // something else was copied meanwhile: leave it
       pb.clearContents()
-      for types in saved {
+      guard !saved.isEmpty else { return }  // nothing was there before: don't leave the dictation behind
+      let items = saved.map { types -> NSPasteboardItem in
         let item = NSPasteboardItem()
         for (t, d) in types { item.setData(d, forType: t) }
-        pb.writeObjects([item])
+        return item
       }
+      // Putting the old contents back isn't a new copy; keep clipboard histories from recording it again.
+      items.first?.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+      pb.writeObjects(items)
     }
     return true
   }

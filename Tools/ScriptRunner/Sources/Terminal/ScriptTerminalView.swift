@@ -115,6 +115,7 @@ final class ScriptTerminalView: NSView {
     let r = max(Int((bounds.height - padding * 2) / cellHeight), 1)
     guard c != screen.cols || r != screen.rows else { return }
     screen.resize(cols: c, rows: r)
+    screen.pushed = 0  // resize shuffles scrollback itself; those lines are not new output
     scrollOffset = min(scrollOffset, screen.scrollback.count)
     selection = nil
     process.resize(cols: c, rows: r)
@@ -175,6 +176,17 @@ final class ScriptTerminalView: NSView {
       }
     }
     drawCursor()
+    drawScroller()
+  }
+
+  /// A thin marker on the right edge showing where in the output you are, while scrolled back.
+  private func drawScroller() {
+    guard scrollOffset > 0, screen.scrollback.count > 0 else { return }
+    let total = CGFloat(screen.totalLines)
+    let height = max(bounds.height * CGFloat(screen.rows) / total, 24)
+    let top = (bounds.height - height) * CGFloat(screen.scrollback.count - scrollOffset) / CGFloat(screen.scrollback.count)
+    NSColor.white.withAlphaComponent(0.3).setFill()
+    NSBezierPath(roundedRect: NSRect(x: bounds.width - 6, y: top, width: 4, height: height), xRadius: 2, yRadius: 2).fill()
   }
 
   private func drawCursor() {
@@ -207,26 +219,68 @@ final class ScriptTerminalView: NSView {
   }
 
   override func keyDown(with event: NSEvent) {
+    let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
+    let code = Int(event.keyCode)
+    let esc = "\u{1b}"
+
+    // Command: move around the output, or edit the line the way Terminal does. Other Command
+    // shortcuts (Copy, Paste, ...) belong to the window and must not type into the script.
+    if flags.contains(.command) {
+      switch code {
+      case 126: scroll(toLine: 0)  // ⌘↑: the start of the output
+      case 125: scroll(toLine: nil)  // ⌘↓: back to the bottom
+      case 123: send(txt: "\u{01}")  // ⌘←: start of the line
+      case 124: send(txt: "\u{05}")  // ⌘→: end of the line
+      case 51: send(txt: "\u{15}")  // ⌘⌫: clear the line
+      default: break
+      }
+      return
+    }
+
+    // Page keys and Shift-Home/End move through the output instead of going to the program (which
+    // gets them on the full-screen display of less, vim and the like).
+    switch code {
+    case 116 where flags.contains(.shift) || !screen.alternate:
+      return scroll(by: max(screen.rows - 1, 1))
+    case 121 where flags.contains(.shift) || !screen.alternate:
+      return scroll(by: -max(screen.rows - 1, 1))
+    case 115 where flags.contains(.shift): return scroll(toLine: 0)
+    case 119 where flags.contains(.shift): return scroll(toLine: nil)
+    default: break
+    }
+
     if scrollOffset > 0 { scrollOffset = 0; needsDisplay = true }
     let app = screen.applicationCursorKeys
-    let esc = "\u{1b}"
-    let flags = event.modifierFlags
+    // xterm's modifier number: 1 + Shift(1) + Option(2) + Control(4).
+    let modifier = 1 + (flags.contains(.shift) ? 1 : 0) + (flags.contains(.option) ? 2 : 0) + (flags.contains(.control) ? 4 : 0)
+    func arrow(_ letter: String) -> String {
+      if modifier == 1 { return app ? "\(esc)O\(letter)" : "\(esc)[\(letter)" }
+      if flags == .option, letter == "C" { return "\(esc)f" }  // Option→ : a word forward
+      if flags == .option, letter == "D" { return "\(esc)b" }  // Option← : a word back
+      return "\(esc)[1;\(modifier)\(letter)"
+    }
+    func tilde(_ n: Int) -> String { modifier == 1 ? "\(esc)[\(n)~" : "\(esc)[\(n);\(modifier)~" }
+    let functionKeys: [Int: String] = [
+      122: "\(esc)OP", 120: "\(esc)OQ", 99: "\(esc)OR", 118: "\(esc)OS", 96: "\(esc)[15~", 97: "\(esc)[17~",
+      98: "\(esc)[18~", 100: "\(esc)[19~", 101: "\(esc)[20~", 109: "\(esc)[21~", 103: "\(esc)[23~", 111: "\(esc)[24~",
+    ]
     var out: String?
-    switch Int(event.keyCode) {
-    case 126: out = app ? "\(esc)OA" : "\(esc)[A"
-    case 125: out = app ? "\(esc)OB" : "\(esc)[B"
-    case 124: out = app ? "\(esc)OC" : "\(esc)[C"
-    case 123: out = app ? "\(esc)OD" : "\(esc)[D"
-    case 115: out = "\(esc)[H"
-    case 119: out = "\(esc)[F"
-    case 116: out = "\(esc)[5~"
-    case 121: out = "\(esc)[6~"
-    case 117: out = "\(esc)[3~"
-    case 51: out = "\u{7f}"
+    switch code {
+    case 126: out = arrow("A")
+    case 125: out = arrow("B")
+    case 124: out = arrow("C")
+    case 123: out = arrow("D")
+    case 115: out = modifier == 1 ? "\(esc)[H" : "\(esc)[1;\(modifier)H"
+    case 119: out = modifier == 1 ? "\(esc)[F" : "\(esc)[1;\(modifier)F"
+    case 116: out = tilde(5)
+    case 121: out = tilde(6)
+    case 117: out = tilde(3)
+    case 51: out = flags.contains(.option) ? "\(esc)\u{7f}" : "\u{7f}"  // Option⌫ deletes a word
     case 36, 76: out = "\r"
     case 48: out = flags.contains(.shift) ? "\(esc)[Z" : "\t"
     case 53: out = esc
     default:
+      if let f = functionKeys[code] { out = f; break }
       guard var chars = event.characters, !chars.isEmpty else { return }
       if flags.contains(.option), !flags.contains(.control), let base = event.charactersIgnoringModifiers {
         chars = esc + base  // Option as Meta, as most terminals do
@@ -238,11 +292,34 @@ final class ScriptTerminalView: NSView {
 
   // MARK: Mouse and scrolling
 
-  override func scrollWheel(with event: NSEvent) {
-    let lines = Int((event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? cellHeight : 1)).rounded())
-    guard lines != 0 else { return }
+  /// Moves the view `lines` back into the output (negative: towards the bottom).
+  private func scroll(by lines: Int) {
     scrollOffset = min(max(scrollOffset + lines, 0), screen.scrollback.count)
     needsDisplay = true
+  }
+
+  /// Shows the output from `line` at the top, or the bottom when nil.
+  private func scroll(toLine line: Int?) {
+    scrollOffset = line.map { max(screen.scrollback.count - $0, 0) } ?? 0
+    scrollOffset = min(scrollOffset, screen.scrollback.count)
+    needsDisplay = true
+  }
+
+  private var scrollRemainder: CGFloat = 0
+
+  override func scrollWheel(with event: NSEvent) {
+    // A trackpad sends many small movements: add them up so slow scrolling still moves.
+    scrollRemainder += event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? cellHeight : 1)
+    let lines = Int(scrollRemainder.rounded(.towardZero))
+    guard lines != 0 else { return }
+    scrollRemainder -= CGFloat(lines)
+    if screen.alternate {
+      // A full-screen program (less, vim) has no scrollback: the wheel becomes arrow keys, as in Terminal.
+      let key = screen.applicationCursorKeys ? (lines > 0 ? "\u{1b}OA" : "\u{1b}OB") : (lines > 0 ? "\u{1b}[A" : "\u{1b}[B")
+      send(txt: String(repeating: key, count: min(abs(lines), 10)))
+      return
+    }
+    scroll(by: lines)
   }
 
   private func position(_ event: NSEvent) -> Pos {
@@ -255,14 +332,61 @@ final class ScriptTerminalView: NSView {
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
     let pos = position(event)
-    selection = event.clickCount >= 2 ? wordAround(pos) : (pos, pos)
+    switch event.clickCount {
+    case 1:
+      if event.modifierFlags.contains(.shift), let s = selection {
+        selection = (s.anchor, pos)  // Shift-click stretches the selection
+      } else {
+        selection = (pos, pos)
+      }
+    case 2: selection = wordAround(pos)
+    default:  // triple click: the whole line (all the rows of a wrapped one)
+      var first = pos.line, last = pos.line
+      while first > 0, screen.line(first - 1).contains(where: { $0.flags & TermCell.wrapped != 0 }) { first -= 1 }
+      while last < screen.totalLines - 1, screen.line(last).contains(where: { $0.flags & TermCell.wrapped != 0 }) { last += 1 }
+      selection = (Pos(line: first, col: 0), Pos(line: last, col: screen.cols - 1))
+    }
     needsDisplay = true
   }
 
   override func mouseDragged(with event: NSEvent) {
     guard let s = selection else { return }
     selection = (s.anchor, position(event))
+    // Dragging past the top or bottom edge keeps scrolling, so a long selection can be made in one drag.
+    let y = convert(event.locationInWindow, from: nil).y
+    autoScrollStep = y < 0 ? -1 : (y > bounds.height ? 1 : 0)
+    if autoScrollStep != 0, autoScroller == nil {
+      autoScroller = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, self.autoScrollStep != 0, let sel = self.selection, let window = self.window else { return }
+          self.scroll(by: -self.autoScrollStep * 2)
+          let p = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+          let row = min(max(Int((p.y - self.padding) / self.cellHeight), 0), self.screen.rows - 1)
+          let col = min(max(Int((p.x - self.padding) / self.cellWidth), 0), self.screen.cols - 1)
+          self.selection = (sel.anchor, Pos(line: self.screen.scrollback.count - self.scrollOffset + row, col: col))
+        }
+      }
+    }
     needsDisplay = true
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    autoScrollStep = 0
+    autoScroller?.invalidate()
+    autoScroller = nil
+  }
+
+  private var autoScrollStep = 0
+  private var autoScroller: Timer?
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    let menu = NSMenu()
+    let copyItem = menu.addItem(withTitle: String(localized: "Copy"), action: #selector(copy(_:)), keyEquivalent: "")
+    copyItem.isEnabled = !selectedText.isEmpty
+    menu.addItem(withTitle: String(localized: "Paste"), action: #selector(paste(_:)), keyEquivalent: "")
+    menu.addItem(withTitle: String(localized: "Select All"), action: #selector(selectAll(_:)), keyEquivalent: "")
+    menu.items.forEach { $0.target = self }
+    return menu
   }
 
   private func wordAround(_ pos: Pos) -> (Pos, Pos) {
@@ -281,15 +405,17 @@ final class ScriptTerminalView: NSView {
     guard let s = selection else { return "" }
     let (a, b) = s.anchor <= s.head ? (s.anchor, s.head) : (s.head, s.anchor)
     guard a != b else { return "" }
-    var rows: [String] = []
-    for i in max(a.line, 0)...min(b.line, screen.totalLines - 1) {
-      let line = screen.line(i)
+    let first = max(a.line, 0), last = min(b.line, screen.totalLines - 1)
+    guard first <= last else { return "" }  // the scrollback it pointed into may have been erased
+    var rows: [[TermCell]] = []
+    for i in first...last {
+      let line = Array(screen.line(i).prefix(screen.cols))
       let from = i == a.line ? a.col : 0
       let to = i == b.line ? b.col : line.count - 1
-      guard from <= to, from < line.count else { rows.append(""); continue }
-      rows.append(TerminalScreen.string(Array(line[from...min(to, line.count - 1)])))
+      guard from <= to, from < line.count else { rows.append([]); continue }
+      rows.append(Array(line[from...min(to, line.count - 1)]))
     }
-    return rows.joined(separator: "\n")
+    return TerminalScreen.join(rows)
   }
 
   @objc func copy(_ sender: Any?) {
@@ -318,7 +444,9 @@ final class ScriptTerminalView: NSView {
   override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
     let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
     guard !urls.isEmpty else { return false }
-    send(txt: urls.map { ScriptLaunch.escapedForTyping($0.path) }.joined(separator: " "))
+    var typed = urls.map { ScriptLaunch.escapedForTyping($0.path) }.joined(separator: " ")
+    if screen.bracketedPaste { typed = "\u{1b}[200~" + typed + "\u{1b}[201~" }
+    send(txt: typed)
     window?.makeFirstResponder(self)
     return true
   }

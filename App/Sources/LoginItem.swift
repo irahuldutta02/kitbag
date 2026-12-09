@@ -1,4 +1,5 @@
 import ServiceManagement
+import KitbagCore
 import SwiftUI
 
 /// Reads the real status from the system each time; no stored flag.
@@ -24,6 +25,7 @@ final class LoginItem: ObservableObject {
 
 struct LoginItemSection: View {
   @StateObject private var login = LoginItem()
+  @ObservedObject private var dock = DockPreference.shared
 
   var body: some View {
     Section("General") {
@@ -40,8 +42,32 @@ struct LoginItemSection: View {
         Text("Login item unavailable for this build location. Move Kitbag to Applications.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if let e = login.error { Text(e).font(.caption).foregroundStyle(.red) }
+      if let e = login.error { Text(e).font(.caption).foregroundStyle(KitbagUI.danger) }
+      Toggle("Show Kitbag in the Dock", isOn: $dock.on)
+      Text("Handy when the menu bar is crowded and Kitbag's icon is hidden behind the notch.")
+        .font(.caption).foregroundStyle(.secondary)
     }
     .onAppear { login.refresh() }
+  }
+}
+
+/// Whether Kitbag keeps its Dock icon while no window is open. Off by default (menu bar only).
+@MainActor
+final class DockPreference: ObservableObject {
+  static let shared = DockPreference()
+  private static let key = "kitbag.showInDock"
+
+  @Published var on: Bool {
+    didSet {
+      UserDefaults.standard.set(on, forKey: Self.key)
+      apply(windowOpen: true)
+    }
+  }
+
+  private init() { on = UserDefaults.standard.bool(forKey: Self.key) }
+
+  /// The Dock icon shows while the Kitbag window is open, and afterwards only if switched on.
+  func apply(windowOpen: Bool) {
+    NSApp.setActivationPolicy(windowOpen || on ? .regular : .accessory)
   }
 }

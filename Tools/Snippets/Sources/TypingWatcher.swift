@@ -144,14 +144,18 @@ final class TypingWatcher: ObservableObject {
     press(kVK_ANSI_V, flags: .maskCommand)
     for _ in 0..<back { press(kVK_LeftArrow) }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-      guard pb.changeCount == ours, !saved.isEmpty else { return }
+      guard pb.changeCount == ours else { return }  // the person copied something meanwhile: leave it
       pb.clearContents()
-      pb.writeObjects(
-        saved.map { types in
-          let item = NSPasteboardItem()
-          for (t, d) in types { item.setData(d, forType: t) }
-          return item
-        })
+      // Nothing was there before, so don't leave the expanded text behind.
+      guard !saved.isEmpty else { return }
+      let items = saved.map { types in
+        let item = NSPasteboardItem()
+        for (t, d) in types { item.setData(d, forType: t) }
+        return item
+      }
+      // Restoring isn't a new copy: keep clipboard histories from recording it again.
+      items.first?.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+      pb.writeObjects(items)
     }
   }
 }

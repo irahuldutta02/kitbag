@@ -18,6 +18,7 @@ final class AudioModel: ObservableObject {
 
   func setActive(_ on: Bool) {
     if on {
+      timer?.invalidate()  // a second "visible" notice must not leave the first timer running
       refreshDevices()
       let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.refreshDevices() }
@@ -45,8 +46,16 @@ final class AudioModel: ObservableObject {
     if let uids = CoreAudioDevices.multiOutputMemberUIDs(defaultOutput: defaultOutput) {
       multiOutput = true
       selectedOutputs = Set(outputs.filter { uids.contains($0.uid) }.map(\.id))
-    } else if !multiOutput {
+    } else if !multiOutput || selectedOutputs.count > 1 {
+      // One device is the default: either by choice, or because something outside Kitbag changed it
+      // (headphones connecting) while several were selected.
+      multiOutput = false
       selectedOutputs = [defaultOutput]
+    } else {
+      // Turned on but nothing added yet: keep it, but never keep a device that was unplugged.
+      let present = Set(outputs.map(\.id))
+      selectedOutputs = selectedOutputs.filter { present.contains($0) }
+      if selectedOutputs.isEmpty { selectedOutputs = [defaultOutput] }
     }
   }
 
@@ -55,7 +64,9 @@ final class AudioModel: ObservableObject {
     multiOutput = on
     if !on {
       // Back to one device: keep the first selected one.
-      selectedOutputs = Set(outputs.filter { selectedOutputs.contains($0.id) }.prefix(1).map(\.id))
+      let keep = outputs.first { selectedOutputs.contains($0.id) } ?? outputs.first { $0.id == defaultOutput } ?? outputs.first
+      selectedOutputs = keep.map { [$0.id] } ?? []
+      if keep == nil { CoreAudioDevices.destroyMultiOutput(); refreshDevices(); return }
       applyOutputs()
     }
   }
@@ -65,8 +76,8 @@ final class AudioModel: ObservableObject {
     // Wired/built-in first as the clock master; Bluetooth devices follow it.
     let chosen = outputs.filter { selectedOutputs.contains($0.id) }
       .sorted {
-        ($0.transport == kAudioDeviceTransportTypeBluetooth ? 1 : 0)
-          < ($1.transport == kAudioDeviceTransportTypeBluetooth ? 1 : 0)
+        (CoreAudioDevices.isBluetooth($0.transport) ? 1 : 0)
+          < (CoreAudioDevices.isBluetooth($1.transport) ? 1 : 0)
       }
     var ok = true
     if chosen.count == 1 {
@@ -75,6 +86,7 @@ final class AudioModel: ObservableObject {
     } else if chosen.count > 1 {
       if let id = CoreAudioDevices.createMultiOutput(chosen) {
         ok = CoreAudioDevices.setDefault(id, input: false)
+        if !ok { CoreAudioDevices.destroyMultiOutput() }  // don't leave an unused device behind
       } else {
         ok = false
       }

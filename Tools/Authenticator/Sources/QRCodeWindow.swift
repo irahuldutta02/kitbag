@@ -28,6 +28,7 @@ enum QRCodeWindow {
       window
       ?? {
         let w = FloatingWindow(size: NSSize(width: 360, height: 600), style: [.titled, .closable])
+        w.releasesContentOnClose = true
         w.center()
         window = w
         return w
@@ -89,6 +90,11 @@ private struct QRCodeView: View {
           pb.setString(entry.uri, forType: .string)
           pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
           flag.copied = true
+          // The link holds the permanent secret: take it off the clipboard again after a while.
+          let change = pb.changeCount
+          DispatchQueue.main.asyncAfter(deadline: .now() + AuthenticatorModel.clipboardClearDelay) {
+            if NSPasteboard.general.changeCount == change { NSPasteboard.general.clearContents() }
+          }
         }
         Spacer()
         Button("Done", action: close).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)

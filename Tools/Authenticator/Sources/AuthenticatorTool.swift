@@ -18,6 +18,8 @@ public final class AuthenticatorTool: KitbagTool {
 
   public func stop() {
     EntryEditor.close()
+    QRCodeWindow.close()
+    AccountDeleter.close()
     model?.stop()
     model = nil
   }
@@ -35,8 +37,10 @@ public final class AuthenticatorTool: KitbagTool {
         },
         restore: { data in
           if model.locked { model.unlock(interactive: true) }
+          guard !model.locked else { throw BackupError.keychainLocked }
           let r = model.restore(from: data)
           guard r.recognized else { throw BackupError.notABackup }
+          if let failure = r.failure { throw BackupError.failed(failure) }
           return "added \(r.added), \(r.skipped) already here"
         })
     ]

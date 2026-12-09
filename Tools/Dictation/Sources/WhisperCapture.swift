@@ -64,23 +64,27 @@ final class WhisperCapture: Recorder {
 
   func stop() async -> String {
     teardown()
-    guard let wav, let binary, let modelPath else { return "" }
+    guard let wav = self.wav, let binary, let modelPath else { return "" }
+    // Hand the file over to this call: a new recording may start (and own `self.wav`) while this one is still transcribing.
+    self.wav = nil
     let seconds = sink.seconds
     sink.close()
-    defer { cleanup() }
+    defer { try? FileManager.default.removeItem(at: wav) }
     guard seconds > 0.4 else { return "" }  // a tap, not speech
 
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("kitbag-\(UUID().uuidString)").path
     let threads = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount - 2))
     var lang = language
     if lang == "auto", !allowed.isEmpty,
-      let r = await Shell.run(binary, ["-m", modelPath, "-f", wav.path, "-dl", "-t", "\(threads)"]),
+      let r = await Shell.run(binary, ["-m", modelPath, "-f", wav.path, "-dl", "-t", "\(threads)"], cancellable: true),
       let detected = Self.parseDetected(r.output)
     {
       lang = Self.resolve(detected, allowed: allowed)
     }
+    if Task.isCancelled { return "" }
     _ = await Shell.run(
-      binary, ["-m", modelPath, "-f", wav.path, "-l", lang, "-nt", "-np", "-t", "\(threads)", "-otxt", "-of", base])
+      binary, ["-m", modelPath, "-f", wav.path, "-l", lang, "-nt", "-np", "-t", "\(threads)", "-otxt", "-of", base],
+      cancellable: true)
     let out = URL(fileURLWithPath: base + ".txt")
     defer { try? FileManager.default.removeItem(at: out) }
     guard let text = try? String(contentsOf: out, encoding: .utf8) else { return "" }

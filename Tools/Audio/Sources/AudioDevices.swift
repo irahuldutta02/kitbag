@@ -75,6 +75,11 @@ enum CoreAudioDevices {
     return list.takeRetainedValue() as? [String]
   }
 
+  /// Bluetooth classic or Low Energy: these drift, so they follow a wired or built-in clock master.
+  static func isBluetooth(_ transport: UInt32) -> Bool {
+    transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+  }
+
   /// A stacked aggregate ("Multi-Output") device that plays on all `devices` at once.
   /// The first device is the clock master; the others are drift-corrected to it.
   static func createMultiOutput(_ devices: [AudioDevice]) -> AudioDeviceID? {

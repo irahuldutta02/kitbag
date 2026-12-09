@@ -21,7 +21,7 @@ struct KeyboardCleanerView: View {
           .font(.title3.weight(.semibold))
         Group {
           if lock.locked {
-            Text("Wipe away. Unlocks by itself in \(Self.clock(lock.remaining)).")
+            Text("Wipe away. Unlocks by itself in \(Self.clock(lock.remaining)), or click Unlock.")
               .monospacedDigit()
           } else {
             Text("Your mouse and trackpad keep working.")

@@ -27,7 +27,12 @@ final class BlipModel: ObservableObject {
       objectWillChange.send()
       // The icon is read when Blip starts: restart an idle Blip so the change shows now.
       if running, !hasWindow {
-        Task { await quit(); await start() }
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+          await self?.quit()
+          guard !Task.isCancelled else { return }
+          await self?.start()
+        }
       }
     }
   }
@@ -37,6 +42,20 @@ final class BlipModel: ObservableObject {
   }
 
   private var observers: [NSObjectProtocol] = []
+  private var restartTask: Task<Void, Never>?
+  /// Starting, quitting and restarting run one after another, never overlapping.
+  private var lifecycle: Task<Void, Never>?
+
+  private func serialized(_ work: @escaping @MainActor () async -> Void) async {
+    let previous = lifecycle
+    let task = Task { @MainActor in
+      await previous?.value
+      guard !Task.isCancelled else { return }
+      await work()
+    }
+    lifecycle = task
+    await task.value
+  }
 
   /// Blip starting or quitting (from anywhere) updates the switch immediately.
   func observe() {
@@ -53,6 +72,9 @@ final class BlipModel: ObservableObject {
   }
 
   func stopObserving() {
+    restartTask?.cancel()
+    restartTask = nil
+    lifecycle?.cancel()
     observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     observers = []
   }
@@ -64,6 +86,7 @@ final class BlipModel: ObservableObject {
 
   private func waitUntil(running want: Bool) async {
     for _ in 0..<25 {  // up to ~5 s
+      if Task.isCancelled { return }
       refresh()
       if running == want { return }
       try? await Task.sleep(nanoseconds: 200_000_000)
@@ -71,7 +94,11 @@ final class BlipModel: ObservableObject {
   }
 
   /// Starts Blip (a menu bar app) without taking focus away from what you're doing.
-  func start() async {
+  func start() async { await serialized { await self.performStart() } }
+
+  func quit() async { await serialized { await self.performQuit() } }
+
+  private func performStart() async {
     refresh()
     guard !running else { return }
     guard let url = appURL else { return notice = String(localized: "Blip isn't installed.") }
@@ -84,11 +111,12 @@ final class BlipModel: ObservableObject {
       _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
     } catch {
       notice = error.localizedDescription
+      return  // it didn't start: no point waiting for it
     }
     await waitUntil(running: true)
   }
 
-  func quit() async {
+  private func performQuit() async {
     busy = true
     defer { busy = false }
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: BlipTool.bundleID)

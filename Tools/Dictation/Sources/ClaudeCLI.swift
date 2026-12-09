@@ -130,7 +130,6 @@ enum ClaudeCLI {
       try await withCheckedThrowingContinuation { cont in
       DispatchQueue.global().async {
         let p = Process()
-        box.set(p)
         p.executableURL = URL(fileURLWithPath: cli)
         let effortArgs = effort.isEmpty ? [] : ["--effort", effort]
         p.arguments = effortArgs + [
@@ -144,15 +143,30 @@ enum ClaudeCLI {
         p.standardInput = input
         p.standardOutput = output
         p.standardError = errors
-        do { try p.run() } catch {
+        let launched: Bool
+        do { launched = try box.launch(p) } catch {
           return cont.resume(throwing: RefineError.failed(String(localized: "Couldn't start Claude Code.")))
         }
+        // Cancelled before it even started: don't run it at all.
+        guard launched else { return cont.resume(throwing: CancellationError()) }
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: killer)
-        input.fileHandleForWriting.write(Data("<transcript>\(text)</transcript>".utf8))
+        // If claude exits early the pipe breaks; that must come back as an error here, not a signal.
+        signal(SIGPIPE, SIG_IGN)
+        do { try input.fileHandleForWriting.write(contentsOf: Data("<transcript>\(text)</transcript>".utf8)) } catch {}
         try? input.fileHandleForWriting.close()
+        // Read both streams at the same time; reading one to the end first deadlocks if the other fills up.
+        final class Collected: @unchecked Sendable { var data = Data() }
+        let errBox = Collected()
+        let errDone = DispatchGroup()
+        errDone.enter()
+        DispatchQueue.global().async {
+          errBox.data = errors.fileHandleForReading.readDataToEndOfFile()
+          errDone.leave()
+        }
         let out = output.fileHandleForReading.readDataToEndOfFile()
-        let err = errors.fileHandleForReading.readDataToEndOfFile()
+        errDone.wait()
+        let err = errBox.data
         p.waitUntilExit()
         killer.cancel()
         if p.terminationStatus == 0, let r = parse(out), !r.text.isEmpty { return cont.resume(returning: r) }
@@ -168,9 +182,13 @@ enum ClaudeCLI {
     private let lock = NSLock()
     private var process: Process?
     private var cancelled = false
-    func set(_ p: Process) {
+    /// Starts the process unless the task was already cancelled. Returns false in that case.
+    func launch(_ p: Process) throws -> Bool {
       lock.lock(); defer { lock.unlock() }
+      if cancelled { return false }
+      try p.run()
       process = p
+      return true
     }
     func terminate() {
       lock.lock(); defer { lock.unlock() }
@@ -200,7 +218,8 @@ enum ClaudeCLI {
     var t = s.replacingOccurrences(of: "<transcript>", with: "")
       .replacingOccurrences(of: "</transcript>", with: "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    if t.count >= 2, let f = t.first, let l = t.last, f == l, "\"'“”".contains(f) {
+    let pairs: [Character: Character] = ["\"": "\"", "'": "'", "“": "”", "‘": "’"]
+    if t.count >= 2, let f = t.first, let l = t.last, pairs[f] == l {
       t = String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     return t

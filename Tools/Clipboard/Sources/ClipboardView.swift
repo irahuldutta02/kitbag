@@ -7,17 +7,15 @@ import SwiftUI
 @MainActor private final class TabState: ObservableObject {
   @Published var query = ""
   @Published var copied: UUID?
+  /// Which copy the badge belongs to, so an older timer can't clear a newer badge.
+  var copiedStamp = UUID()
   @Published var hovered: UUID?
+  /// The row the arrow keys are on.
+  @Published var selected: UUID?
 }
 
 @MainActor private final class TrustState: ObservableObject {
   @Published var trusted = AXIsProcessTrusted()
-}
-
-@MainActor private final class ShortcutPicker: ObservableObject {
-  @Published var recording = false
-  @Published var message: String?
-  var monitor: Any?
 }
 
 /// The tab in the menu pop-up: recording status, search, history, and Clear.
@@ -41,6 +39,9 @@ struct ClipboardView: View {
           HStack(spacing: 4) {
             if model.paused {
               Text("New copies won't be saved").font(.caption).foregroundStyle(.secondary)
+            } else if model.skippedPrivate {
+              Label("Left out a private copy", systemImage: "eye.slash")
+                .font(.caption).foregroundStyle(.secondary)
             } else {
               KeycapBadge(model.shortcut.display)
               Text("opens at cursor").font(.caption).foregroundStyle(.secondary)
@@ -67,7 +68,11 @@ struct ClipboardView: View {
         .foregroundStyle(KitbagUI.warning)
       }
 
-      SearchFieldBar("Search clipboard…", text: $ui.query)
+      SearchFieldBar(
+        "Search clipboard…", text: $ui.query, autoFocus: true,
+        plainPlaceholder: String(localized: "Search clipboard…"),
+        onSubmit: { if let item = selectedItem(in: items) { copy(item) } },
+        onMove: { move($0, in: items) })
 
       if items.isEmpty {
         VStack(spacing: 6) {
@@ -81,16 +86,27 @@ struct ClipboardView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 22)
       } else {
-        ScrollView {
+        MeasuredScroll(maxHeight: 300, scrollTarget: ui.selected) {
           LazyVStack(spacing: 2) {
-            ForEach(items) { item in row(item) }
+            ForEach(items) { item in row(item).id(item.id) }
           }
         }
-        .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
-        .frame(height: min(Self.height(items), 300))
       }
 
-      Divider().opacity(0.45)
+      if let undo = model.undoMessage {
+        HStack(spacing: 8) {
+          Image(systemName: "arrow.uturn.backward.circle").foregroundStyle(.secondary)
+          Text(undo).font(.caption)
+          Spacer()
+          Button("Undo") { model.undoRemoval() }.controlSize(.small)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .combine)
+      }
+
+      Divider().opacity(KitbagUI.dividerOpacity)
 
       HStack {
         Text(model.items.count == 1 ? "1 item" : "\(model.items.count) items")
@@ -98,8 +114,8 @@ struct ClipboardView: View {
           .foregroundStyle(.secondary)
         Spacer()
         Menu {
-          Button("Clear History (Keep Pinned)") { model.clear(keepPinned: true) }
-          Button("Clear Everything", role: .destructive) { model.clear(keepPinned: false) }
+          Button("Clear History (Keep Pinned)") { model.clear(keepPinned: true, undoable: true) }
+          Button("Clear Everything…", role: .destructive) { clearEverything() }
         } label: {
           HStack(spacing: 3) {
             Text("Clear")
@@ -119,12 +135,44 @@ struct ClipboardView: View {
     .card(padding: 11)
   }
 
-  private static func height(_ items: [ClipItem]) -> CGFloat {
-    items.reduce(0) { $0 + ($1.kind == .image ? 48 : 32) }
+  // MARK: Actions
+
+  private func clearEverything() {
+    let pinned = model.items.filter(\.pinned).count
+    guard
+      Shell.confirm(
+        String(localized: "Clear the whole clipboard history?"),
+        pinned > 0
+          ? String(localized: "This includes \(pinned) pinned item(s).")
+          : String(localized: "Everything you copied is removed."),
+        action: String(localized: "Clear Everything"))
+    else { return }
+    model.clear(keepPinned: false, undoable: true)
+  }
+
+  private func selectedItem(in items: [ClipItem]) -> ClipItem? {
+    items.first { $0.id == ui.selected } ?? items.first
+  }
+
+  private func move(_ step: Int, in items: [ClipItem]) {
+    guard !items.isEmpty else { return }
+    let i = items.firstIndex { $0.id == ui.selected } ?? (step > 0 ? -1 : items.count)
+    ui.selected = items[max(0, min(items.count - 1, i + step))].id
+  }
+
+  private func copy(_ item: ClipItem) {
+    model.copy(item)
+    ui.copied = item.id
+    let stamp = UUID()
+    ui.copiedStamp = stamp
+    Task {
+      try? await Task.sleep(nanoseconds: 1_200_000_000)
+      if ui.copiedStamp == stamp { ui.copied = nil }
+    }
   }
 
   private func row(_ item: ClipItem) -> some View {
-    ClipRow(model: model, item: item)
+    ClipRow(model: model, item: item, detail: Self.detail(item))
       .overlay(alignment: .trailing) {
         if ui.copied == item.id {
           Label("Copied", systemImage: "checkmark")
@@ -134,7 +182,7 @@ struct ClipboardView: View {
             .padding(.vertical, 4)
             .background(KitbagUI.success, in: Capsule())
             .padding(.trailing, 4)
-        } else if ui.hovered == item.id {
+        } else if ui.hovered == item.id || ui.selected == item.id {
           HStack(spacing: 2) {
             Button {
               model.togglePin(item.id)
@@ -146,9 +194,10 @@ struct ClipboardView: View {
             }
             .capsuleHoverHighlight()
             .help(item.pinned ? "Unpin" : "Pin to top")
+            .accessibilityLabel(item.pinned ? "Unpin" : "Pin to top")
 
             Button {
-              model.delete(item.id)
+              model.delete(item.id, undoable: true)
             } label: {
               Image(systemName: "trash")
                 .font(.system(size: 11, weight: .medium))
@@ -158,6 +207,7 @@ struct ClipboardView: View {
             }
             .capsuleHoverHighlight(tint: KitbagUI.danger)
             .help("Delete")
+            .accessibilityLabel("Delete")
           }
           .buttonStyle(.plain)
           .foregroundStyle(.secondary)
@@ -168,67 +218,45 @@ struct ClipboardView: View {
         }
       }
       .background {
-        if ui.hovered == item.id {
+        if ui.hovered == item.id || ui.selected == item.id {
           RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color.primary.opacity(0.075))
+            .fill(Color.primary.opacity(ui.selected == item.id ? 0.11 : 0.075))
         }
       }
       .contentShape(Rectangle())
-      .onTapGesture {
-        model.copy(item)
-        ui.copied = item.id
-        Task {
-          try? await Task.sleep(nanoseconds: 1_200_000_000)
-          if ui.copied == item.id { ui.copied = nil }
-        }
-      }
+      .onTapGesture { copy(item) }
       .onHover { ui.hovered = $0 ? item.id : (ui.hovered == item.id ? nil : ui.hovered) }
       .help("Click to copy")
+      .contextMenu {
+        Button("Copy") { copy(item) }
+        Button(item.pinned ? "Unpin" : "Pin to Top") { model.togglePin(item.id) }
+        Divider()
+        Button("Delete", role: .destructive) { model.delete(item.id, undoable: true) }
+      }
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction(named: item.pinned ? "Unpin" : "Pin") { model.togglePin(item.id) }
+      .accessibilityAction(named: "Delete") { model.delete(item.id, undoable: true) }
+  }
+
+  /// "Safari · 5 min. ago": where the copy came from and how old it is.
+  private static func detail(_ item: ClipItem) -> String? {
+    let ago = RelativeDateTimeFormatter()
+    ago.unitsStyle = .abbreviated
+    let when = -item.date.timeIntervalSinceNow < 5
+      ? String(localized: "now") : ago.localizedString(for: item.date, relativeTo: Date())
+    return [item.app, when].compactMap { $0 }.joined(separator: " · ")
   }
 }
+
+/// Keeps one permission guide for the life of the settings view (a plain property would be rebuilt on every refresh).
+@MainActor
+final class GuideHolder: ObservableObject { let guide = AccessibilityGuide() }
 
 struct ClipboardSettingsView: View {
   @ObservedObject var model: ClipboardModel
   @StateObject private var access = TrustState()
-  @StateObject private var picker = ShortcutPicker()
-  private let guide = AccessibilityGuide()
-
-  private func reset() {
-    picker.message =
-      model.setShortcut(.default)
-      ? nil : "\(ClipShortcut.default.display) is taken by another app."
-  }
-
-  private func startRecording() {
-    picker.message = nil
-    picker.recording = true
-    model.pauseHotKey(true)
-    picker.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-      if e.keyCode == 53 {  // esc
-        stopRecording()
-        return nil
-      }
-      let mods = ClipShortcut.carbonModifiers(e.modifierFlags)
-      guard mods != 0 else {
-        NSSound.beep()
-        return nil
-      }  // needs at least one modifier key
-      let new = ClipShortcut(
-        keyCode: UInt32(e.keyCode), modifiers: mods, label: ClipShortcut.label(for: e))
-      stopRecording()
-      if !model.setShortcut(new) {
-        picker.message = "\(new.display) is taken by another app. Try a different one."
-      }
-      return nil
-    }
-  }
-
-  private func stopRecording() {
-    if let m = picker.monitor { NSEvent.removeMonitor(m) }
-    picker.monitor = nil
-    picker.recording = false
-    model.pauseHotKey(false)
-  }
+  @StateObject private var guideHolder = GuideHolder()
+  private var guide: AccessibilityGuide { guideHolder.guide }
 
   var body: some View {
     Toggle(
@@ -238,27 +266,21 @@ struct ClipboardSettingsView: View {
     Picker("Keep the last", selection: $model.limit) {
       ForEach(ClipboardModel.limits, id: \.self) { Text("\($0) items").tag($0) }
     }
-    LabeledContent("Open the history") {
-      HStack(spacing: 8) {
-        Text(picker.recording ? "Press new keys…" : model.shortcut.display)
-          .font(.system(.body, design: .rounded).weight(.medium))
-          .foregroundStyle(picker.recording ? Color.accentColor : .primary)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 4)
-          .background(
-            .quaternary.opacity(0.6),
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-          )
-        if model.shortcut != .default && !picker.recording {
-          Button("Reset") { reset() }.controlSize(.small)
-        }
-        Button(picker.recording ? "Cancel" : "Change") {
-          picker.recording ? stopRecording() : startRecording()
-        }
-        .controlSize(.small)
-      }
-    }
-    if let m = picker.message { Text(m).font(.caption).foregroundStyle(KitbagUI.danger) }
+    ShortcutRecorderRow(
+      "Open the history",
+      current: KeyShortcut(
+        keyCode: model.shortcut.keyCode, modifiers: model.shortcut.modifiers,
+        label: model.shortcut.label),
+      defaultShortcut: KeyShortcut(
+        keyCode: ClipShortcut.default.keyCode, modifiers: ClipShortcut.default.modifiers,
+        label: ClipShortcut.default.label),
+      allowsClear: false,
+      onPause: { model.pauseHotKey($0) },
+      onSet: { new in
+        guard let new else { return false }
+        return model.setShortcut(
+          ClipShortcut(keyCode: new.keyCode, modifiers: new.modifiers, label: new.label))
+      })
     LabeledContent("Paste into the app in front") {
       if access.trusted {
         Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(KitbagUI.success)
@@ -266,6 +288,6 @@ struct ClipboardSettingsView: View {
         Button("Allow Accessibility…") { guide.begin { access.trusted = true } }
       }
     }
-    .onDisappear { if picker.recording { stopRecording() } }
+    .onDisappear { guide.close() }
   }
 }

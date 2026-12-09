@@ -65,9 +65,14 @@ final class Silencer {
   private func apply(_ s: Saved) {
     guard let device = Self.device(uid: s.deviceUID) else { return }  // headphones gone: nothing to fix
     let selector = s.useMute ? kAudioDevicePropertyMute : kAudioDevicePropertyVolumeScalar
+    // Read every channel before writing any: the main/left/right controls are coupled, so writing one
+    // changes what the others read.
+    var current: [UInt32: Float] = [:]
+    for element in s.values.keys { current[element] = Self.get(device, selector, element) }
+    let silenced: Float = s.useMute ? 1 : 0
     for (element, value) in s.values {
       // Still at the silenced value? Otherwise the person changed it and it is left alone.
-      guard let now = Self.get(device, selector, element), now == (s.useMute ? 1 : 0) else { continue }
+      guard let now = current[element], abs(now - silenced) <= 0.001 else { continue }
       Self.set(device, selector, element, value)
     }
   }

@@ -16,9 +16,41 @@ public enum Shell {
     var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
   }
 
+  /// Lets a cancelled task stop the program it started.
+  private final class Handle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+    func attach(_ p: Process) {
+      lock.lock()
+      process = p
+      let c = cancelled
+      lock.unlock()
+      if c, p.isRunning { p.terminate() }
+    }
+    func cancel() {
+      lock.lock()
+      cancelled = true
+      let p = process
+      lock.unlock()
+      if let p, p.isRunning { p.terminate() }
+    }
+  }
+
+  /// `cancellable: true` ends the program when the calling task is cancelled.
   public static func run(
     _ path: String, _ args: [String], env: [String: String] = [:], timeout: TimeInterval? = nil,
-    onOutput: (@MainActor @Sendable (String) -> Void)? = nil
+    cancellable: Bool = false, onOutput: (@MainActor @Sendable (String) -> Void)? = nil
+  ) async -> Result? {
+    let handle = Handle()
+    return await withTaskCancellationHandler {
+      await runProcess(path, args, env: env, timeout: timeout, handle: handle, onOutput: onOutput)
+    } onCancel: { if cancellable { handle.cancel() } }
+  }
+
+  private static func runProcess(
+    _ path: String, _ args: [String], env: [String: String], timeout: TimeInterval?, handle: Handle,
+    onOutput: (@MainActor @Sendable (String) -> Void)?
   ) async -> Result? {
     let label = (path as NSString).lastPathComponent + " " + args.prefix(3).joined(separator: " ")
     Diagnostics.event("shell.start", label)
@@ -39,23 +71,26 @@ public enum Shell {
           box.add(d)
           if let onOutput { let s = String(decoding: d, as: UTF8.self); Task { @MainActor in onOutput(s) } }
         }
+        // The handler is the only reader: it runs until EOF, then releases the group.
+        let drained = DispatchGroup()
+        drained.enter()
         pipe.fileHandleForReading.readabilityHandler = { h in
           let d = h.availableData
           // EOF reads as empty data forever; stop listening or this handler spins a CPU core.
-          if d.isEmpty { h.readabilityHandler = nil; return }
+          if d.isEmpty { h.readabilityHandler = nil; drained.leave(); return }
           emit(d)
         }
         do { try p.run() } catch {
           pipe.fileHandleForReading.readabilityHandler = nil
           return cont.resume(returning: nil)
         }
+        handle.attach(p)
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer) }
         p.waitUntilExit()
         killer.cancel()
-        pipe.fileHandleForReading.readabilityHandler = nil
-        let rest = pipe.fileHandleForReading.readDataToEndOfFile()
-        if !rest.isEmpty { emit(rest) }
+        // Wait for the rest of the output; a background grandchild holding the pipe open must not hang us.
+        if drained.wait(timeout: .now() + 2) == .timedOut { pipe.fileHandleForReading.readabilityHandler = nil }
         cont.resume(returning: Result(status: p.terminationStatus, output: box.text))
       }
     }

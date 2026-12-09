@@ -134,6 +134,10 @@ extension AuthenticatorModel {
   }
 
   private func summarize(_ r: (added: Int, skipped: Int), what: String) {
+    if r.added == 0, let failure = importFailure {
+      Dialogs.show("Couldn't add the accounts", failure)
+      return
+    }
     var text = r.added == 1 ? "Added 1 account \(what)." : "Added \(r.added) accounts \(what)."
     if r.skipped > 0 { text += " \(r.skipped) were already here." }
     Dialogs.show(r.added > 0 ? "Done" : "Nothing new to add", text)

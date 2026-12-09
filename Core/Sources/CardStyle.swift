@@ -14,6 +14,8 @@ public enum KitbagUI {
   public static let cardRadius: CGFloat = 14
   public static let innerRadius: CGFloat = 9
   public static let smallRadius: CGFloat = 7
+  /// The one opacity for hairline dividers inside cards.
+  public static let dividerOpacity: Double = 0.45
 
   /// Crisp semantic colors that keep their vibrancy on translucent macOS surfaces.
   public static let success = Color(red: 0.16, green: 0.72, blue: 0.37)
@@ -32,7 +34,7 @@ private struct GlassBackground<S: InsettableShape>: ViewModifier {
   func body(content: Content) -> some View {
     let t = style.transparency
     if #available(macOS 26.0, *) {
-      let base: Glass = t > 0.72 ? .clear : .regular
+      let base: Glass = .regular  // never `.clear`: text over a busy wallpaper must stay readable
       let glass: Glass = interactive ? base.interactive() : base
       content
         .glassEffect(glass, in: shape)
@@ -57,6 +59,7 @@ private struct SurfaceCard: ViewModifier {
   let borderWidth: CGFloat
   @ObservedObject private var style = GlassStyle.shared
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -67,7 +70,9 @@ private struct SurfaceCard: ViewModifier {
       ? Color.white.opacity(0.045 + (1 - t) * 0.045)
       : Color.white.opacity(0.45 + (1 - t) * 0.32)
     let defaultStroke: Color =
-      scheme == .dark ? Color.white.opacity(0.095) : Color.black.opacity(0.075)
+      contrast == .increased
+      ? (scheme == .dark ? Color.white.opacity(0.4) : Color.black.opacity(0.35))
+      : (scheme == .dark ? Color.white.opacity(0.095) : Color.black.opacity(0.075))
 
     content
       .padding(padding)
@@ -423,4 +428,109 @@ extension View {
   }
 
   public func pressable() -> some View { buttonStyle(PressableStyle()) }
+}
+
+// MARK: - Shared building blocks
+
+/// A small rounded badge: counts, "Active", "Default", status words. One look for all of them.
+public struct Pill: View {
+  public enum Style { case neutral, success, warning, danger, accent }
+  let text: Text
+  let style: Style
+
+  public init(_ text: LocalizedStringKey, style: Style = .neutral) {
+    self.text = Text(text)
+    self.style = style
+  }
+
+  public init(verbatim text: String, style: Style = .neutral) {
+    self.text = Text(verbatim: text)
+    self.style = style
+  }
+
+  private var color: Color {
+    switch style {
+    case .neutral: return .primary
+    case .success: return KitbagUI.success
+    case .warning: return KitbagUI.warning
+    case .danger: return KitbagUI.danger
+    case .accent: return .accentColor
+    }
+  }
+
+  public var body: some View {
+    text
+      .font(.caption2.weight(.semibold))
+      .foregroundStyle(style == .neutral ? Color.secondary : color)
+      .padding(.horizontal, 6.5)
+      .padding(.vertical, 2)
+      .background(color.opacity(style == .neutral ? 0.08 : 0.15), in: Capsule())
+  }
+}
+
+/// The inset look shared by every text input Kitbag draws itself.
+private struct FieldChrome: ViewModifier {
+  let compact: Bool
+
+  func body(content: Content) -> some View {
+    let radius = compact ? KitbagUI.smallRadius : KitbagUI.innerRadius
+    content
+      .padding(.horizontal, compact ? 8 : 10)
+      .padding(.vertical, compact ? 5.5 : 7)
+      .background(
+        Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+          .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
+      )
+  }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// A scroll view that is exactly as tall as its content, up to `maxHeight`, then scrolls. It measures
+/// the content, so nothing is clipped or left empty when rows, fonts or translations change.
+public struct MeasuredScroll<Content: View>: View {
+  let maxHeight: CGFloat
+  let scrollTarget: AnyHashable?
+  let content: Content
+  @StateObject private var measured = UIBox<CGFloat>(0)
+
+  /// `scrollTarget` is the id of a row to bring into view when it changes (for keyboard selection).
+  public init(
+    maxHeight: CGFloat, scrollTarget: AnyHashable? = nil, @ViewBuilder content: () -> Content
+  ) {
+    self.maxHeight = maxHeight
+    self.scrollTarget = scrollTarget
+    self.content = content()
+  }
+
+  public var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        content.background(
+          GeometryReader { Color.clear.preference(key: ContentHeightKey.self, value: $0.size.height) })
+      }
+      .onChange(of: scrollTarget) { _, id in
+        if let id { proxy.scrollTo(id) }
+      }
+    }
+    .scrollIndicators(.automatic)
+    .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
+    .frame(height: min(max(measured.value, 1), maxHeight))
+    .onPreferenceChange(ContentHeightKey.self) { h in
+      if abs(h - measured.value) > 0.5 { measured.value = h }
+    }
+  }
+}
+
+extension View {
+  /// Kitbag's inset text-field surface.
+  public func kitbagField(compact: Bool = false) -> some View {
+    modifier(FieldChrome(compact: compact))
+  }
 }

@@ -86,32 +86,41 @@ final class VersionsModel: ObservableObject {
   }
 
   private func refreshNode() async {
-    var s = state(.node)
-    s.installed = nvmScript != nil
-    guard s.installed else { states[.node] = State(); return }
+    let installed = nvmScript != nil
+    guard installed else { states[.node] = State(); return }
     let dir = nvmDir + "/versions/node"
     let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-    s.versions = Self.sorted(names.filter { Self.isVersion($0) })
+    let versions = Self.sorted(names.filter { Self.isVersion($0) })
+    var defaultVersion: String?
     if let r = await nvm("version default", show: false), r.ok {
-      s.defaultVersion = Self.parseNodeDefault(r.output)
-    } else {
-      s.defaultVersion = nil
+      defaultVersion = Self.parseNodeDefault(r.output)
     }
+    // Only these fields: `available` may have been loaded while the commands above ran.
+    var s = state(.node)
+    s.installed = true
+    s.versions = versions
+    s.defaultVersion = defaultVersion
     states[.node] = s
   }
 
   private func refreshPython() async {
-    var s = state(.python)
-    s.installed = pyenvBinary != nil
-    guard s.installed else { states[.python] = State(); return }
+    let installed = pyenvBinary != nil
+    guard installed else { states[.python] = State(); return }
+    var versions: [String]?
+    var defaultVersion: String??
     if let r = await pyenv("versions --bare", show: false), r.ok {
-      s.versions = Self.sorted(r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+      versions = Self.sorted(r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { Self.isVersion($0) })
     }
     if let r = await pyenv("global", show: false), r.ok {
       let d = r.output.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) }
-      s.defaultVersion = d == "system" ? nil : d
+      defaultVersion = .some(d == "system" ? nil : d)
     }
+    // Only these fields: `available` may have been loaded while the commands above ran.
+    var s = state(.python)
+    s.installed = true
+    if let versions { s.versions = versions }
+    if let defaultVersion { s.defaultVersion = defaultVersion }
     states[.python] = s
   }
 
@@ -205,7 +214,7 @@ final class VersionsModel: ObservableObject {
       switch k {
       case .node:
         _ = await self.sh("rm -rf \"$NVM_DIR\"")
-        if let brew = Shell.brewPath, FileManager.default.fileExists(atPath: "/opt/homebrew/opt/nvm") {
+        if let brew = Shell.brewPath, ["/opt/homebrew/opt/nvm", "/usr/local/opt/nvm"].contains(where: FileManager.default.fileExists) {
           _ = await self.sh("'\(brew)' uninstall nvm")
         }
       case .python:
@@ -224,7 +233,9 @@ final class VersionsModel: ObservableObject {
   func install(_ k: Kind, version raw: String, makeDefault: Bool = false) {
     var version = raw.trimmingCharacters(in: .whitespaces)
     if k == .node, version.lowercased() == "latest" { version = "node" }
-    guard Self.isVersionOrTag(version) else {
+    // "node" and a leading "v" are nvm's; pyenv would fail on them after a long wait.
+    let valid = k == .node ? Self.isVersionOrTag(version) : Self.isVersion(version) && !version.hasPrefix("v")
+    guard valid else {
       fail(String(localized: "\"\(version)\" isn't a valid version. Use a number like 20.11.0 or 3.12.4."))
       return
     }
@@ -241,11 +252,21 @@ final class VersionsModel: ObservableObject {
       await self.refresh()
       var wasDefault = false
       if makeDefault || self.state(k).defaultVersion == nil {
-        wasDefault = await self.applyDefault(k, version == "node" ? (self.state(k).versions.last ?? version) : version)
+        wasDefault = await self.applyDefault(k, self.installedVersion(k, matching: version))
       }
       let name = version == "node" ? String(localized: "the latest release") : version
       self.succeed(String(localized: "\(k.title) \(name) installed") + (wasDefault ? String(localized: " and set as default") : ""))
     }
+  }
+
+  /// The installed version a typed one stands for: "3.12" is whatever 3.12.x was just installed,
+  /// and "node" is the newest. Managers want the full number when setting a default.
+  private func installedVersion(_ k: Kind, matching version: String) -> String {
+    let have = state(k).versions
+    if version == "node" { return have.last ?? version }
+    let want = Self.key(version)
+    if have.contains(where: { Self.key($0) == want }) { return have.first { Self.key($0) == want } ?? version }
+    return have.last { Self.key($0).starts(with: want) } ?? version
   }
 
   /// A readable reason from the manager's output, e.g. "version not found".

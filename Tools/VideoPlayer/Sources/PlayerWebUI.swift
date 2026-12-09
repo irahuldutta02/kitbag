@@ -209,7 +209,7 @@ enum PlayerWebUI {
     gap: 7px;
   }
   .sec-label {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -411,7 +411,7 @@ enum PlayerWebUI {
     background-size: cover;
     background-position: center;
     color: #fff;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     text-shadow: 0 1px 4px rgba(0,0,0,0.85);
     box-shadow: 0 2px 8px rgba(0,0,0,0.28);
@@ -612,7 +612,7 @@ enum PlayerWebUI {
   .mut { color: var(--mut); font-size: 12.5px; }
   label.l {
     display: block;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     color: var(--mut);
     margin: 16px 0 6px;
@@ -775,7 +775,7 @@ enum PlayerWebUI {
     white-space: nowrap;
   }
   .top-badge {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     padding: 3px 9px;
     border-radius: 999px;
@@ -995,6 +995,13 @@ enum PlayerWebUI {
     justify-self: end;
     white-space: nowrap;
   }
+  /* Accessibility: visible keyboard focus and reduced motion */
+  button:focus-visible, [tabindex]:focus-visible, select:focus-visible, input:focus-visible, .row:focus-visible, .card:focus-visible {
+    outline: 2px solid var(--acc2); outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
 </style>
 </head>
 <body>
@@ -1187,6 +1194,15 @@ enum PlayerWebUI {
 </div>
 
 <script>
+// Name icon-only controls for screen readers from their tooltips, and label the dialogs.
+document.querySelectorAll('button[title]:not([aria-label])').forEach(function (b) {
+  b.setAttribute('aria-label', b.getAttribute('title'));
+});
+document.querySelectorAll('button#x, button#keysClose').forEach(function (b) { b.setAttribute('aria-label', 'Close'); });
+var km = document.getElementById('keysModal'); if (km) { km.setAttribute('role', 'dialog'); km.setAttribute('aria-modal', 'true'); km.setAttribute('aria-label', 'Keyboard shortcuts'); }
+var pl = document.getElementById('player'); if (pl) pl.setAttribute('role', 'region'), pl.setAttribute('aria-label', 'Video player');
+</script>
+<script>
 const $ = (id) => document.getElementById(id);
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -1274,7 +1290,7 @@ function applyConfig(c) {
 
   const cust = cfg.backgroundPreset === 'custom' && cfg.customBackgroundPath;
   const preset = BGS.find((x) => x[0] === cfg.backgroundPreset) || BGS[0];
-  r.setProperty('--bgi', cust ? `url(/api/bgimg?path=${encodeURIComponent(cfg.customBackgroundPath)})` : preset[2]);
+  r.setProperty('--bgi', cust ? `url("/api/bgimg?path=${encodeURIComponent(cfg.customBackgroundPath)}")` : preset[2]);
 
   // Update appearance popover controls
   $('cTheme').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === cfg.theme));
@@ -1294,15 +1310,20 @@ function applyConfig(c) {
   $('kSkipDesc').textContent = `Seek back / forward ${sk}s`;
 }
 
+let pendingPatch = {};
 function pushPatch(patch) {
   Object.assign(cfg, patch);
   applyConfig(cfg);
+  // Changes made within the debounce window are merged, so none of them is dropped.
+  Object.assign(pendingPatch, patch);
   clearTimeout(patchTimer);
   patchTimer = setTimeout(() => {
+    const body = pendingPatch;
+    pendingPatch = {};
     fetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(body),
     }).then((r) => r.json()).then((updated) => {
       if (updated && updated.configVersion) cfg.configVersion = updated.configVersion;
     }).catch(() => {});
@@ -1605,6 +1626,8 @@ $('sub').onchange = async () => {
     const { path } = await api('/api/pick?kind=subtitle');
     if (!path) { $('sub').value = 'no'; return; }
     const o = opt('file:' + path, '📄 ' + path.split('/').pop());
+    // Remember it, or the player's own subtitle list (built from probed.external) would not have it.
+    if (probed && !probed.external.some((x) => x.path === path)) probed.external.push({ name: path.split('/').pop(), path });
     $('sub').insertBefore(o, $('sub').lastChild);
     $('sub').value = o.value;
   } catch { $('sub').value = 'no'; }
@@ -1713,6 +1736,7 @@ const hevcDirect = (() => {
 })();
 let loadTok = 0;
 async function load(t, autoplay = true) {
+  if (!P) return;
   t = Math.min(Math.max(0, t), Math.max(0, dur() - 1));
   const tok = ++loadTok;
   showErr('');
@@ -1720,7 +1744,7 @@ async function load(t, autoplay = true) {
   const direct = hevcDirect && $('pq').value === 'orig' && probed && probed.video && probed.video.codec === 'hevc';
   if (direct && t > 0) {
     try { t = (await api(`/api/keyframe?file=${encodeURIComponent(P.path)}&t=${t}`)).t; } catch {}
-    if (tok !== loadTok) return;
+    if (tok !== loadTok || !P) return;
   }
   offset = t;
   v.src = `/stream?file=${encodeURIComponent(P.path)}&aid=${$('paud').value || 1}&q=${$('pq').value}&t=${t}${direct ? '&vc=1' : ''}`;
@@ -1896,6 +1920,7 @@ $('seek').onmousemove = (e) => {
   clearTimeout(tipTimer);
   const my = ++tipReq;
   tipTimer = setTimeout(() => {
+    if (!P) return;  // the player was closed while waiting
     const img = new Image();
     img.onload = () => {
       if (my !== tipReq) return;
@@ -1917,6 +1942,9 @@ function hidePlayer() {
   if ($('player').hidden) return;
   pushedPlay = false;
   save(true);
+  clearTimeout(tipTimer);
+  tipReq++;
+  loadTok++;  // lets a keyframe lookup that is still in flight see the player is gone
   v.pause();
   v.removeAttribute('src');
   v.load();

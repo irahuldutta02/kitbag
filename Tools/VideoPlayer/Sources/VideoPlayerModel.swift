@@ -125,6 +125,8 @@ public final class VideoPlayerModel: ObservableObject {
 
   @discardableResult
   public func ensureServerRunning(keepAlive: Bool = false) async -> UInt16? {
+    // A model that only serves the Settings page must never start the server.
+    guard started else { return nil }
     if let server, server.isRunning, server.currentPort > 0 {
       return server.currentPort
     }
@@ -163,6 +165,7 @@ public final class VideoPlayerModel: ObservableObject {
   }
 
   public func startServerManually() {
+    guard started else { return }
     Task { _ = await ensureServerRunning() }
   }
 
@@ -201,7 +204,12 @@ public final class VideoPlayerModel: ObservableObject {
       comps.path = "/"
       if let filePath, !filePath.isEmpty {
         let key = autoPlay ? "play" : "file"
-        comps.queryItems = [URLQueryItem(name: key, value: filePath)]
+        // The page reads this with URLSearchParams, which turns a literal "+" into a space, so
+        // everything outside the unreserved characters (including "+") is percent-encoded.
+        var unreserved = CharacterSet.alphanumerics
+        unreserved.insert(charactersIn: "-._~")
+        let encoded = filePath.addingPercentEncoding(withAllowedCharacters: unreserved) ?? filePath
+        comps.percentEncodedQuery = "\(key)=\(encoded)"
       }
       guard let url = comps.url else { return }
       NotificationCenter.default.post(name: .kitbagCloseMenu, object: nil)
@@ -383,7 +391,9 @@ public final class VideoPlayerModel: ObservableObject {
   // MARK: - Recents & Progress
 
   public func syncProgress(path: String, position: Double, duration: Double) {
-    settings.recordProgress(path: path, position: position, duration: duration)
+    guard position.isFinite, duration.isFinite else { return }
+    let limit = VideoMediaEngine.maxSeconds
+    settings.recordProgress(path: path, position: min(max(position, 0), limit), duration: min(max(duration, 0), limit))
     serverBridge?.updateRecents(settings.recents)
   }
 
@@ -447,6 +457,9 @@ private final class ServerBridge: LocalVideoServerDelegate, @unchecked Sendable 
   private let lock = NSLock()
   private var config: VideoPlayerConfigSnapshot
   private var recents: [RecentVideo]
+  /// Patches from the page that the model hasn't applied yet. While any are pending, snapshots from
+  /// the model are older than what the page asked for and must not overwrite it.
+  private var pendingPatches = 0
   weak var owner: VideoPlayerModel?
 
   init(initialConfig: VideoPlayerConfigSnapshot, initialRecents: [RecentVideo]) {
@@ -456,7 +469,15 @@ private final class ServerBridge: LocalVideoServerDelegate, @unchecked Sendable 
 
   func updateConfig(_ snap: VideoPlayerConfigSnapshot) {
     lock.lock()
-    config = snap
+    if pendingPatches == 0 { config = snap }
+    lock.unlock()
+  }
+
+  /// Called on the main actor after a patch is applied; the last one brings the bridge back in step with the model.
+  private func patchApplied(_ snapshot: VideoPlayerConfigSnapshot?) {
+    lock.lock()
+    pendingPatches = max(0, pendingPatches - 1)
+    if pendingPatches == 0, let snapshot { config = snapshot }
     lock.unlock()
   }
 
@@ -495,10 +516,12 @@ private final class ServerBridge: LocalVideoServerDelegate, @unchecked Sendable 
     }
     next.configVersion += 1
     config = next
+    pendingPatches += 1
     lock.unlock()
 
-    Task { @MainActor [weak owner] in
+    Task { @MainActor [weak self, weak owner] in
       owner?.applyPatchFromServer(patch)
+      self?.patchApplied(owner?.settings.snapshot())
     }
     return next
   }

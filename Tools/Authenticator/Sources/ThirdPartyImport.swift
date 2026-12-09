@@ -52,13 +52,13 @@ enum ThirdPartyImport {
 
     private static func entry(uri: String, type: String?, name: String?) -> AuthEntry? {
       let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-      if trimmed.lowercased().hasPrefix("steam://") || type == "Steam" {
+      if trimmed.lowercased().hasPrefix("steam://") || (type == "Steam" && !trimmed.lowercased().hasPrefix("otpauth://")) {
         // steam://SECRET, optionally with ?name=…
         var rest = trimmed.replacingOccurrences(of: "steam://", with: "", options: [.caseInsensitive, .anchored])
         var fallback = name
         if let q = rest.firstIndex(of: "?") {
           if let n = URLComponents(string: "x://x" + rest[q...])?.queryItems?.first(where: { $0.name == "name" })?.value {
-            fallback = fallback ?? n
+            if (fallback ?? "").trimmingCharacters(in: .whitespaces).isEmpty { fallback = n }
           }
           rest = String(rest[..<q])
         }

@@ -41,7 +41,7 @@ final class ServicesModel: ObservableObject {
               MONGO_INITDB_ROOT_USERNAME: admin
               MONGO_INITDB_ROOT_PASSWORD: admin
             ports:
-              - "27017:27017"
+              - "127.0.0.1:27017:27017"
             volumes:
               - mongo_data:/data/db
 
@@ -64,7 +64,7 @@ final class ServicesModel: ObservableObject {
               POSTGRES_USER: admin
               POSTGRES_PASSWORD: admin
             ports:
-              - "5432:5432"
+              - "127.0.0.1:5432:5432"
             volumes:
               - postgres_data:/var/lib/postgresql/data
 
@@ -87,7 +87,7 @@ final class ServicesModel: ObservableObject {
             command: ["valkey-server", "--appendonly", "yes", "--requirepass", "admin",
               "--user", "admin", "on", ">admin", "~*", "&*", "+@all"]
             ports:
-              - "6379:6379"
+              - "127.0.0.1:6379:6379"
               # The web UI below, which has no login of its own: only reachable from this Mac.
               - "127.0.0.1:8085:8080"
             volumes:
@@ -296,7 +296,8 @@ final class ServicesModel: ObservableObject {
     run(s.id, desired: on) {
       guard await self.startDocker() else { return }
       if !on {
-        await self.docker(["stop"] + s.allContainers.filter { self.containers[$0] != nil })
+        let existing = s.allContainers.filter { self.containers[$0] != nil }
+        if !existing.isEmpty { await self.docker(["stop"] + existing) }
       } else if !s.companions.isEmpty {
         // `up` starts them in order and adds any that an older install doesn't have yet. If it
         // can't (say a leftover container has the same name), recreate them; the data volume stays.
@@ -345,7 +346,8 @@ final class ServicesModel: ObservableObject {
     let deleteData = choice == .alertSecondButtonReturn
     run("uninstall-\(s.id)") {
       guard await self.startDocker() else { return }
-      await self.docker(["rm", "-f"] + s.allContainers.filter { self.containers[$0] != nil })
+      let existing = s.allContainers.filter { self.containers[$0] != nil }
+      if !existing.isEmpty { await self.docker(["rm", "-f"] + existing) }
       if deleteData {
         // compose names the volume <project>_<volume>
         await self.docker(["volume", "rm", "kitbag-\(s.id)_\(s.volume)"])

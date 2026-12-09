@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import FoundationModels
 
 /// Cleans up a transcript with the language model built into macOS (Apple Intelligence, macOS 26+).
@@ -43,13 +44,24 @@ enum AppleModel {
     return cleaned
   }
 
+  /// Words as the system's tokenizer sees them, which also splits languages written without spaces
+  /// (Chinese, Japanese, Thai); splitting on punctuation and spaces would see one giant word there.
+  static func words(in text: String) -> [String] {
+    let lower = text.lowercased()
+    let tokenizer = NLTokenizer(unit: .word)
+    tokenizer.string = lower
+    var out: [String] = []
+    tokenizer.enumerateTokens(in: lower.startIndex..<lower.endIndex) { range, _ in
+      out.append(String(lower[range]))
+      return true
+    }
+    return out
+  }
+
   /// False when the result reads like a reply, a translation or a summary rather than the transcript:
   /// most of its words must come from the transcript, and its length must stay close.
   static func isFaithful(_ result: String, to transcript: String) -> Bool {
-    let words = { (s: String) in
-      s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-    }
-    let said = words(transcript), got = words(result)
+    let said = words(in: transcript), got = words(in: result)
     guard !got.isEmpty else { return false }
     let known = Set(said)
     let kept = got.filter(known.contains).count

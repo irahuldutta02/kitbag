@@ -6,6 +6,8 @@ import SwiftUI
 private struct CameraPreview: NSViewRepresentable {
   let session: AVCaptureSession
   let flipped: Bool
+  /// Mirroring can only be set once the camera's connection exists, which is when it starts.
+  let running: Bool
 
   func makeNSView(context: Context) -> PreviewHost {
     let v = PreviewHost()
@@ -40,7 +42,7 @@ struct MirrorView: View {
       ZStack {
         RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.35))
         if model.state == .running || model.state == .starting {
-          CameraPreview(session: model.session, flipped: model.flipped)
+          CameraPreview(session: model.session, flipped: model.flipped, running: model.state == .running)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         overlay
@@ -56,7 +58,7 @@ struct MirrorView: View {
             .font(.caption)
         }
         .toggleStyle(.switch)
-        .controlSize(.mini)
+        .controlSize(.small)
         Spacer()
         Text(model.state == .running ? "Camera on" : "Camera off")
           .font(.caption)

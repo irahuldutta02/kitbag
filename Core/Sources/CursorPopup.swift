@@ -5,7 +5,11 @@ import SwiftUI
 /// A borderless pop-up that takes the keyboard without making Kitbag the active app, so the app you
 /// were typing in stays in front and receives the paste. Every key goes to `onKey`.
 public final class CursorPanel: NSPanel {
+  /// Sees every key before anything else and swallows it (for a pop-up that draws its own input).
   public var onKey: ((NSEvent) -> Void)?
+  /// Sees every key first and says whether it used it. Keys it doesn't use go on to the focused
+  /// control, so a real text field inside the pop-up works (paste, caret, selection, IME).
+  public var onKeyHandled: ((NSEvent) -> Bool)?
 
   public init<Content: View>(size: NSSize, content: Content) {
     super.init(
@@ -38,7 +42,26 @@ public final class CursorPanel: NSPanel {
   public override var canBecomeKey: Bool { true }
   public override var canBecomeMain: Bool { false }
   public override func sendEvent(_ event: NSEvent) {
-    if event.type == .keyDown { onKey?(event) } else { super.sendEvent(event) }
+    guard event.type == .keyDown else { return super.sendEvent(event) }
+    if let handled = onKeyHandled {
+      if !handled(event) { super.sendEvent(event) }
+    } else {
+      onKey?(event)
+    }
+  }
+
+  /// Puts the keyboard in the first text field, so typing goes there as soon as the pop-up opens.
+  public func focusSearchField() {
+    func find(_ v: NSView?) -> NSTextField? {
+      guard let v else { return nil }
+      if let f = v as? NSTextField, f.isEditable { return f }
+      for sub in v.subviews { if let f = find(sub) { return f } }
+      return nil
+    }
+    if let f = find(contentView) {
+      makeFirstResponder(f)
+      f.currentEditor()?.selectAll(nil)
+    }
   }
 }
 

@@ -62,7 +62,10 @@ enum OTPImport {
       else { return nil }
       e.algorithm = alg
     }
-    if let d = q["digits"].flatMap(Int.init), (6...8).contains(d) { e.digits = d }
+    if let d = q["digits"].flatMap(Int.init) {
+      guard (4...10).contains(d) else { return nil }  // don't quietly turn it into a 6-digit account
+      e.digits = d
+    }
     if let p = q["period"].flatMap(Int.init), (1...300).contains(p) { e.period = p }
     return e
   }
@@ -99,13 +102,14 @@ enum OTPImport {
       case (1, 2): secret = r.lengthDelimited() ?? Data()
       case (2, 2): name = r.lengthDelimited().map { String(decoding: $0, as: UTF8.self) } ?? ""
       case (3, 2): issuer = r.lengthDelimited().map { String(decoding: $0, as: UTF8.self) } ?? ""
-      case (4, 0): algorithm = Int(r.varint() ?? 1)
-      case (5, 0): digits = Int(r.varint() ?? 1)
-      case (6, 0): type = Int(r.varint() ?? 2)
+      // A varint can hold more than Int.max (a negative enum is ten bytes); -1 marks it as malformed.
+      case (4, 0): algorithm = r.varint().flatMap { Int(exactly: $0) } ?? -1
+      case (5, 0): digits = r.varint().flatMap { Int(exactly: $0) } ?? -1
+      case (6, 0): type = r.varint().flatMap { Int(exactly: $0) } ?? -1
       default: if !r.skip(wire) { return nil }
       }
     }
-    guard !secret.isEmpty, type != 1 else { return nil }  // 1 = counter-based
+    guard !secret.isEmpty, type != 1, algorithm >= 0, digits >= 0, type >= 0 else { return nil }  // 1 = counter-based
     var e = AuthEntry()
     switch algorithm {
     case 0, 1: e.algorithm = .sha1

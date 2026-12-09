@@ -10,6 +10,10 @@ public final class ToolManager: ObservableObject {
   private let defaults: UserDefaults
   private let isInstalled: (String) -> Bool
   private var visibleToolID: String?
+  /// Tools shown in their own pop-up window; they stay "visible" while that window is open.
+  private var openPopupIDs: Set<String> = []
+  /// Called after a tool is switched off, so the app can close any window it still has open.
+  public var onToolDeactivated: ((String) -> Void)?
 
   public init(
     descriptors: [ToolDescriptor], defaults: UserDefaults = .standard,
@@ -68,8 +72,13 @@ public final class ToolManager: ObservableObject {
     for d in descriptors where isEnabled(d.id) && isAvailable(d) { activate(d) }
   }
 
-  private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-  private var dirWatchers: [DispatchSourceFileSystemObject] = []
+  nonisolated(unsafe) private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+  nonisolated(unsafe) private var dirWatchers: [DispatchSourceFileSystemObject] = []
+
+  deinit {
+    for (center, token) in observers { center.removeObserver(token) }
+    for src in dirWatchers { src.cancel() }
+  }
 
   /// Keeps the tool list in step with what is installed: on wake, on focus, and whenever an app
   /// is added to or removed from the Applications folders.
@@ -131,7 +140,16 @@ public final class ToolManager: ObservableObject {
   public func setVisibleTool(_ id: String?) {
     visibleToolID = id
     Diagnostics.event("tool.visible", id ?? "(menu closed)")
-    for (toolID, tool) in active { tool.menuVisibilityChanged(toolID == id) }
+    for (toolID, tool) in active { tool.menuVisibilityChanged(isShowing(toolID)) }
+  }
+
+  /// A tool counts as visible while its menu tab or its own pop-up window is showing.
+  public func isShowing(_ id: String) -> Bool { id == visibleToolID || openPopupIDs.contains(id) }
+
+  /// Records that a tool's pop-up window opened or closed and tells the tool.
+  public func setPopupOpen(_ id: String, _ open: Bool) {
+    if open { openPopupIDs.insert(id) } else { openPopupIDs.remove(id) }
+    active[id]?.menuVisibilityChanged(isShowing(id))
   }
 
   /// Tells every active tool which file senders exist, so tools can offer them.
@@ -160,7 +178,7 @@ public final class ToolManager: ObservableObject {
       try tool.start()
       active[d.id] = tool
       errors[d.id] = nil
-      tool.menuVisibilityChanged(d.id == visibleToolID)
+      tool.menuVisibilityChanged(isShowing(d.id))
       publishFileSenders()
       publishToolSwitches()
     } catch {
@@ -170,9 +188,15 @@ public final class ToolManager: ObservableObject {
     }
   }
 
+  /// Hides a start-up error message; it comes back if the tool fails again.
+  public func dismissError(_ id: String) { errors[id] = nil }
+
   private func deactivate(_ id: String) {
     Diagnostics.event("tool.stop", id)
+    let wasActive = active[id] != nil
+    openPopupIDs.remove(id)
     active.removeValue(forKey: id)?.stop()
+    if wasActive { onToolDeactivated?(id) }
     errors[id] = nil
     publishFileSenders()
     publishToolSwitches()

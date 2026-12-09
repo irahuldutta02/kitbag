@@ -13,6 +13,7 @@ struct SettingsView: View {
   @ObservedObject var nav: SettingsNav
   @ObservedObject private var terminal = TerminalModel.shared
   @ObservedObject private var layout = LauncherLayout.shared
+  @StateObject private var drawer = UIBox<CGFloat>(256)
 
   /// Tools that can be shown: standalone ones, plus integrations that are installed or installable.
   private var tools: [ToolDescriptor] {
@@ -49,7 +50,6 @@ struct SettingsView: View {
         .keyboardShortcut("j", modifiers: .command)
         .opacity(0)
     }
-    .overlay(alignment: .bottomTrailing) { terminalButton }
     .ignoresSafeArea()
     .frame(minWidth: 820, minHeight: 560)
   }
@@ -57,29 +57,33 @@ struct SettingsView: View {
   /// Matches the window's own corner radius, so the sidebar and floating button follow its outline.
   static let cornerRadius: CGFloat = 18
 
-  // MARK: Terminal button, bottom right (sits above the drawer while it is open)
+  // MARK: Terminal row, in the sidebar (⌘J)
 
-  private var terminalButton: some View {
+  private var terminalRow: some View {
     Button {
       terminal.isOpen.toggle()
     } label: {
-      ZStack(alignment: .topTrailing) {
-        Image(systemName: "terminal")
-          .font(.system(size: 16, weight: .medium))
-          .foregroundStyle(terminal.isOpen ? Color.accentColor : Color.primary)
-          .frame(width: 44, height: 44)
-        if terminal.running {
-          StatusDot(color: KitbagUI.warning, active: true, size: 6)
-            .padding(6)
-        }
+      HStack(spacing: 10) {
+        Look.tile(Image(systemName: "terminal").font(.system(size: 11.5, weight: .semibold)), .black, size: 24)
+        Text("Terminal").font(.callout.weight(terminal.isOpen ? .semibold : .regular)).lineLimit(1)
+        Spacer(minLength: 4)
+        if terminal.running { StatusDot(color: KitbagUI.warning, active: true, size: 6) }
+        KeycapBadge("⌘J")
       }
-      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .padding(.horizontal, 8)
+      .padding(.vertical, 6)
+      .foregroundStyle(Color.primary)
+      .background(
+        terminal.isOpen ? Color.accentColor.opacity(0.18) : .clear,
+        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+      )
+      .hoverHighlight(cornerRadius: 10, tint: Color.primary)
+      .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
-    .buttonStyle(PressableStyle())
-    .glass(RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
+    .buttonStyle(.plain)
     .help("Show or hide the terminal (⌘J)")
-    .padding(.trailing, 16)
-    .padding(.bottom, terminal.isOpen ? 256 + 14 : 16)
+    .accessibilityLabel(terminal.running ? "Terminal, command running" : "Terminal")
+    .accessibilityAddTraits(terminal.isOpen ? .isSelected : [])
   }
 
   // MARK: Floating glass sidebar, like System Settings on macOS 26
@@ -90,10 +94,12 @@ struct SettingsView: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
+          sectionHeader("Tools")
           ForEach(toolRows) { d in
             toolRow(d)
           }
           // The small apps sit below the tools, as one row; their pages open from it.
+          if !appsTools.isEmpty { sectionHeader("Apps").padding(.top, 8) }
           ForEach(appsTools) { d in
             toolRow(d, alsoSelectedOn: Self.appPageIDs)
           }
@@ -115,10 +121,19 @@ struct SettingsView: View {
         Image(systemName: "waveform.path.ecg")
           .font(.system(size: 11.5, weight: .semibold))
       }
+      terminalRow
     }
     .padding(10)
     .frame(maxHeight: .infinity, alignment: .top)
     .glass(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+  }
+
+  private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+    SectionEyebrow(title)
+      .padding(.horizontal, 10)
+      .padding(.top, 4)
+      .padding(.bottom, 2)
+      .accessibilityAddTraits(.isHeader)
   }
 
   private func toolRow(_ d: ToolDescriptor, alsoSelectedOn: Set<String> = []) -> some View {
@@ -171,6 +186,8 @@ struct SettingsView: View {
       .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityValue(enabledDot.map { $0 ? Text("On") : Text("Off") } ?? Text(""))
   }
 
   // MARK: Detail
@@ -225,7 +242,7 @@ struct SettingsView: View {
         {
           ToolPage(descriptor: d, manager: manager).id(d.id)
         } else if let d = tools.first(where: { $0.id == nav.page }) {
-          ToolPage(descriptor: d, manager: manager)
+          ToolPage(descriptor: d, manager: manager).id(d.id)
           // Add-ons without a tab of their own (Blip) live on the File Shelf page.
           if d.id == "fileshelf" {
             ForEach(manager.descriptors.filter { !$0.showsTab }) {
@@ -249,11 +266,21 @@ struct SettingsView: View {
 
       if terminal.isOpen {
         Divider()
+          .overlay(  // drag the edge to resize the drawer
+            Color.clear.frame(height: 8).contentShape(Rectangle())
+              .onHover { $0 ? NSCursor.resizeUpDown.push() : NSCursor.pop() }
+              .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { g in
+                  drawer.value = min(520, max(140, drawer.value - g.translation.height))
+                }
+              )
+          )
+          .help("Drag to resize")
         TerminalView(model: terminal)
           .padding(.horizontal, 16)
           .padding(.top, 12)
           .padding(.bottom, 16)
-          .frame(height: 256)
+          .frame(height: drawer.value)
       }
     }
   }
@@ -264,8 +291,10 @@ enum Look {
   static func tint(_ id: String) -> Color {
     [
       "fileshelf": .blue, "systemmonitor": .green, "speedtest": .orange, "devtools": .purple,
-      "audio": .pink, "blip": .indigo, "apps": .teal, "launcher": .blue, "dictation": .red, "clipboard": .cyan,
-      "authenticator": .mint, "calculator": .brown, "portmanager": .teal, "mirror": .yellow, "videoplayer": Color(red: 0.96, green: 0.35, blue: 0.24),
+      "audio": .pink, "blip": .indigo, "apps": .teal, "launcher": .blue, "dictation": .red,
+      "clipboard": Color(red: 0.0, green: 0.55, blue: 0.76),
+      "authenticator": Color(red: 0.0, green: 0.60, blue: 0.50), "calculator": .brown, "portmanager": .teal,
+      "mirror": Color(red: 0.80, green: 0.56, blue: 0.0), "videoplayer": Color(red: 0.96, green: 0.35, blue: 0.24),
       "scriptrunner": .indigo, "caffeinate": .orange, "typingpractice": .green, "keyboardcleaner": .gray,
       "snippets": .teal,
     ][id] ?? .gray
@@ -278,7 +307,7 @@ enum Look {
       "Live CPU, memory, storage, network throughput, and battery health at a glance.",
     "speedtest": "Measure download, upload, and latency against Cloudflare's servers in one tap.",
     "devtools":
-      "Pick screen colors, measure pixels, and manage Docker, databases, Node, and Python.",
+      "Pick screen colors, measure pixels, and manage GitHub accounts, Docker, databases, Node, and Python.",
     "audio": "Switch audio output and input devices instantly, or combine multiple outputs.",
     "authenticator":
       "Two-factor codes in your menu bar with QR scanning and Keychain storage.",
@@ -301,6 +330,18 @@ enum Look {
       "Hold a key, speak, and have your words transcribed, cleaned up, and pasted where you type.",
     "videoplayer":
       "Play local MKV, MP4, and HEVC videos in your chosen browser with audio tracks, subtitles, and hardware upscaling.",
+  ]
+
+  /// What a tool needs from macOS, shown under its description so nobody is surprised by a prompt.
+  static let needs: [String: LocalizedStringKey] = [
+    "clipboard": "Accessibility, to paste into the app in front.",
+    "authenticator": "Camera or Screen Recording, only when you scan a QR code.",
+    "dictation": "Microphone, Speech Recognition and Accessibility (Input Monitoring for the Globe key).",
+    "snippets": "Accessibility, to see what you type and expand it.",
+    "keyboardcleaner": "Accessibility, to lock the keys.",
+    "mirror": "Camera.",
+    "apps": "Accessibility, only to keep a companion app's window hidden.",
+    "videoplayer": "Nothing from macOS. Needs FFmpeg (installed from here).",
   ]
 
   /// Tools whose settings view builds its own sections instead of one options section.
@@ -370,6 +411,12 @@ private struct ToolPage: View {
           if let b = Look.blurb[descriptor.id] {
             Text(b)
               .font(.callout)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if let n = Look.needs[descriptor.id] {
+            Label { Text(n) } icon: { Image(systemName: "lock.shield") }
+              .font(.caption)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -461,7 +508,14 @@ private struct ToolPage: View {
 
   @ViewBuilder private var installControl: some View {
     if job.installing {
-      ProgressView().controlSize(.small)
+      HStack(spacing: 6) {
+        ProgressView().controlSize(.small)
+        Text("Working with Homebrew… this can take a few minutes. Watch it in the Terminal (⌘J).")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: 210, alignment: .trailing)
+          .multilineTextAlignment(.trailing)
+      }
     } else {
       Button("Install") { install() }.controlSize(.small).buttonStyle(.borderedProminent)
     }
@@ -550,11 +604,42 @@ private struct BehindWindowBlur: NSViewRepresentable {
   func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
+/// Light, dark or follow the system, for every Kitbag window and the menu.
+@MainActor
+final class AppearancePreference: ObservableObject {
+  static let shared = AppearancePreference()
+  private static let key = "kitbag.appearance"
+
+  @Published var choice: String {
+    didSet {
+      UserDefaults.standard.set(choice, forKey: Self.key)
+      apply()
+    }
+  }
+
+  private init() { choice = UserDefaults.standard.string(forKey: Self.key) ?? "system" }
+
+  func apply() {
+    switch choice {
+    case "light": NSApp.appearance = NSAppearance(named: .aqua)
+    case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+    default: NSApp.appearance = nil
+    }
+  }
+}
+
 private struct AppearanceSection: View {
   @ObservedObject private var glass = GlassStyle.shared
+  @ObservedObject private var appearance = AppearancePreference.shared
 
   var body: some View {
     Section {
+      Picker("Appearance", selection: $appearance.choice) {
+        Text("Match System").tag("system")
+        Text("Light").tag("light")
+        Text("Dark").tag("dark")
+      }
+      .pickerStyle(.segmented)
       LabeledContent("Surface translucency") {
         HStack(spacing: 10) {
           Slider(value: $glass.transparency, in: 0...1).frame(width: 220)
@@ -562,6 +647,9 @@ private struct AppearanceSection: View {
             .font(.callout.monospacedDigit())
             .foregroundStyle(.secondary)
             .frame(width: 40, alignment: .trailing)
+          Button("Reset") { glass.transparency = GlassStyle.defaultTransparency }
+            .controlSize(.small)
+            .disabled(abs(glass.transparency - GlassStyle.defaultTransparency) < 0.005)
         }
       }
     } header: {

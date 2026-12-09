@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 
 /// One app-wide terminal. Commands run in the background, so closing the panel or switching pages
@@ -43,17 +44,18 @@ public final class TerminalModel: ObservableObject {
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = pipe
+    let drained = DispatchGroup()
+    drained.enter()
     pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
-      guard !d.isEmpty else { h.readabilityHandler = nil; return }  // EOF: stop, or it spins at 100% CPU
+      guard !d.isEmpty else { h.readabilityHandler = nil; drained.leave(); return }  // EOF: stop, or it spins at 100% CPU
       let s = String(decoding: d, as: UTF8.self)
       Task { @MainActor in self?.echo(s) }
     }
     p.terminationHandler = { [weak self] _ in
-      pipe.fileHandleForReading.readabilityHandler = nil
-      let rest = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      // Let the handler drain what is left, but don't wait on a background child that keeps the pipe open.
+      if drained.wait(timeout: .now() + 1) == .timedOut { pipe.fileHandleForReading.readabilityHandler = nil }
       Task { @MainActor in
-        if !rest.isEmpty { self?.echo(rest) }
         self?.running = false
         self?.process = nil
       }
@@ -67,7 +69,27 @@ public final class TerminalModel: ObservableObject {
     }
   }
 
-  public func stop() { process?.terminate() }
+  /// Stops the command and everything it started (not just the shell).
+  public func stop() {
+    guard let process, process.isRunning else { return }
+    for pid in Self.descendants(of: process.processIdentifier).reversed() { kill(pid, SIGTERM) }
+    process.terminate()
+  }
+
+  private static func descendants(of root: Int32) -> [Int32] {
+    var found: [Int32] = []
+    var queue = [root]
+    while let pid = queue.popLast(), found.count < 256 {
+      var buf = [Int32](repeating: 0, count: 64)
+      let n = proc_listchildpids(pid, &buf, Int32(buf.count * MemoryLayout<Int32>.size))
+      guard n > 0 else { continue }
+      for child in buf.prefix(min(Int(n), buf.count)) where child > 0 {
+        found.append(child)
+        queue.append(child)
+      }
+    }
+    return found
+  }
 }
 
 /// The terminal panel: output, a prompt, Stop while something runs, and Clear.

@@ -45,6 +45,7 @@ final class AuthenticatorModel: ObservableObject {
   /// copying a code doesn't make the list jump; the new order shows the next time it opens.
   private var rankedCopies: [UUID: Int] = [:]
   var scanning = false
+  private var copiedBadge = UUID()
   private lazy var picker = CodePicker(model: self)
 
   init(storage: VaultStorage = KeychainVault(), defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general) {
@@ -79,7 +80,8 @@ final class AuthenticatorModel: ObservableObject {
       storageError = nil
       // Names imported earlier may still hold link-style text ("Amazon+Web+Services").
       let tidy = entries.map(LabelText.cleaned)
-      if tidy != entries, commit(tidy) {} else { refreshOrder() }
+      if tidy != entries { commit(tidy) }
+      refreshOrder()
     } catch is VaultLocked {
       locked = true
     } catch {
@@ -90,7 +92,7 @@ final class AuthenticatorModel: ObservableObject {
   }
 
   func stop() {
-    picker.close()
+    picker.stop()
     hotKey.unregister()
     hotKeyEnabled = false
   }
@@ -160,12 +162,33 @@ final class AuthenticatorModel: ObservableObject {
 
   @discardableResult
   func add(_ e: AuthEntry) -> AddOutcome {
-    importEntries([e]).added == 1 ? .added : (loaded ? .duplicate : .failed)
+    guard loaded else {
+      storageError = storageError ?? Self.lockedMessage
+      return .failed
+    }
+    var e = LabelText.cleaned(e)
+    guard e.isValid else {
+      storageError = "That account isn't complete: it needs a title and a valid secret."
+      return .failed
+    }
+    if entries.contains(where: { $0.sameAccount(as: e) }) { return .duplicate }
+    e.secret = Base32.normalize(e.secret)
+    if entries.contains(where: { $0.id == e.id }) { e.id = UUID() }
+    return commit(entries + [e]) ? .added : .failed
   }
+
+  static let lockedMessage = "Your accounts are locked. Unlock them first, then try again."
+  /// Why the last import couldn't save anything (nil when it simply found nothing new).
+  private(set) var importFailure: String?
 
   /// Adds what isn't there yet (same secret = same account) in one save.
   func importEntries(_ list: [AuthEntry]) -> (added: Int, skipped: Int) {
-    guard loaded else { return (0, list.count) }
+    importFailure = nil
+    guard loaded else {
+      storageError = storageError ?? Self.lockedMessage
+      importFailure = storageError
+      return (0, list.count)
+    }
     var next = entries
     var added = 0
     for var e in list.map(LabelText.cleaned) where e.isValid {
@@ -175,7 +198,10 @@ final class AuthenticatorModel: ObservableObject {
       next.append(e)
       added += 1
     }
-    if added > 0, !commit(next) { return (0, list.count) }
+    if added > 0, !commit(next) {
+      importFailure = storageError
+      return (0, list.count)
+    }
     return (added, list.count - added)
   }
 
@@ -235,8 +261,11 @@ final class AuthenticatorModel: ObservableObject {
     copiedNext = next
     copiedCode = code
     NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)  // a light tap on a trackpad
+    let badge = UUID()
+    copiedBadge = badge
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedBadgeTime) { [weak self] in
-      if self?.copiedID == e.id { self?.copiedID = nil }
+      // A newer copy owns the badge now; only the latest one may clear it.
+      if self?.copiedBadge == badge { self?.copiedID = nil }
     }
     if clearAfterCopy {
       DispatchQueue.main.asyncAfter(deadline: .now() + Self.clipboardClearDelay) { [weak self] in
@@ -263,6 +292,6 @@ final class AuthenticatorModel: ObservableObject {
   func restore(from data: Data) -> RestoreSummary {
     guard let (list, invalid) = Backup.decode(data) else { return RestoreSummary(recognized: false) }
     let r = importEntries(list)
-    return RestoreSummary(added: r.added, skipped: r.skipped, invalid: invalid)
+    return RestoreSummary(added: r.added, skipped: r.skipped, invalid: invalid, failure: importFailure)
   }
 }

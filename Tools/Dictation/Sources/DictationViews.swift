@@ -220,10 +220,12 @@ struct DictationSettingsView: View {
       HStack(spacing: 10) {
         VStack(alignment: .leading, spacing: 2) {
           Text("Hands-free (lock on/off)")
+          Text("Tap once to start dictating, again to stop.")
+            .font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
         Keycap(
-          text: picker.recordingLock ? "Press new keys…" : (settings.lockShortcut?.display ?? "Double-tap 🌐 fn"),
+          text: picker.recordingLock ? "Press new keys…" : (settings.lockShortcut?.display ?? String(localized: "Double-tap fn")),
           highlighted: picker.recordingLock)
         if settings.lockShortcut != nil && !picker.recordingLock {
           Button("Use double-tap fn") { settings.lockShortcut = nil }.controlSize(.small)
@@ -561,7 +563,7 @@ struct DictationSettingsView: View {
 
   private var testHint: LocalizedStringKey {
     switch model.phase {
-    case .idle: return ""
+    case .idle: return "Click Start and speak."
     case .listening: return "Listening…"
     case .processing: return "Transcribing & cleaning up…"
     }
@@ -685,7 +687,7 @@ struct DictationSettingsView: View {
         return nil
       }
       let mods = Shortcut.carbonModifiers(e.modifierFlags)
-      guard mods != 0 else {
+      guard KeyShortcut.isUsableGlobally(mods) else {
         NSSound.beep()
         return nil
       }  // needs at least one modifier key

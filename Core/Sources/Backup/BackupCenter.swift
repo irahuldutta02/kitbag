@@ -154,8 +154,12 @@ public final class BackupCenter: ObservableObject {
       } else if first.stringValue.count < 8 {
         a.informativeText = String(localized: "Use at least 8 characters.")
       } else {
-        try? setPassword(first.stringValue)
-        return
+        do {
+          try setPassword(first.stringValue)
+          return
+        } catch {
+          a.informativeText = error.localizedDescription
+        }
       }
       second.stringValue = ""
       a.window.makeFirstResponder(first)
@@ -206,12 +210,11 @@ public final class BackupCenter: ObservableObject {
     return (p, skipped)
   }
 
-  /// A backup into the backup folder, named by date and time. Returns the file.
-  @discardableResult
-  public func backUpNow(interactive: Bool = true) -> URL? {
+  /// A backup into the backup folder, named by date and time.
+  public func backUpNow(interactive: Bool = true) {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd HH.mm"
-    return write(to: folder.appendingPathComponent("Kitbag \(f.string(from: Date())).\(Self.fileExtension)"), interactive: interactive)
+    write(to: folder.appendingPathComponent("Kitbag \(f.string(from: Date())).\(Self.fileExtension)"), interactive: interactive)
   }
 
   /// A backup to a place you pick.
@@ -228,19 +231,51 @@ public final class BackupCenter: ObservableObject {
     write(to: url, interactive: true)
   }
 
-  @discardableResult
-  private func write(to url: URL, interactive: Bool) -> URL? {
-    guard !busy else { return nil }
+  /// Gathers the data on the main actor, then does the slow part (key derivation, compression and
+  /// file I/O) on a background task so the UI stays responsive.
+  private func write(to url: URL, interactive: Bool) {
+    guard !busy else { return }
     busy = true
-    defer { busy = false }
+    let plain: Data
+    let password: String?
+    let skipped: [String]
     do {
-      let (payload, skipped) = try makePayload(interactive: interactive)
+      let (payload, left) = try makePayload(interactive: interactive)
       let enc = PropertyListEncoder()
       enc.outputFormat = .binary
-      let sealed = try BackupFormat.seal(try enc.encode(payload), password: try savedPassword(interactive: interactive), interactive: interactive)
-      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try sealed.write(to: url, options: .atomic)
-      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      plain = try enc.encode(payload)
+      password = try savedPassword(interactive: interactive)
+      // A saved password must never silently turn into a device-locked backup.
+      if hasPassword && password == nil {
+        throw BackupError.failed(String(localized: "The saved backup password couldn't be read. Set it again in Settings."))
+      }
+      skipped = left
+    } catch {
+      busy = false
+      finishWrite(.failure(error), skipped: [], interactive: interactive)
+      return
+    }
+    Task { [weak self] in
+      let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
+        do {
+          let sealed = try BackupFormat.seal(plain, password: password, interactive: interactive)
+          try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try sealed.write(to: url, options: .atomic)
+          try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+          return .success(())
+        } catch {
+          return .failure(error)
+        }
+      }.value
+      guard let self else { return }
+      self.busy = false
+      self.finishWrite(result, skipped: skipped, interactive: interactive)
+    }
+  }
+
+  private func finishWrite(_ result: Result<Void, Error>, skipped: [String], interactive: Bool) {
+    switch result {
+    case .success:
       lastBackup = Date()
       defaults.set(lastBackup, forKey: Keys.last)
       lastFailed = false
@@ -248,15 +283,14 @@ public final class BackupCenter: ObservableObject {
         ? String(localized: "Backed up.")
         : String(localized: "Backed up. Left out while locked: \(skipped.joined(separator: ", ")).")
       prune()
-      return url
-    } catch BackupError.keychainLocked where !interactive {
-      // The Keychain wants a password and nobody asked for this backup: stay quiet, and do it the
-      // next time you back up by hand (choose "Always Allow" then).
-      return nil
-    } catch {
+    case .failure(let error):
+      if case BackupError.keychainLocked = error, !interactive {
+        // The Keychain wants a password and nobody asked for this backup: stay quiet, and do it the
+        // next time you back up by hand (choose "Always Allow" then).
+        return
+      }
       lastFailed = true
       lastMessage = error.localizedDescription
-      return nil
     }
   }
 
@@ -268,8 +302,11 @@ public final class BackupCenter: ObservableObject {
     timer = nil
     guard autoEnabled else { return }
     runIfDue()
-    let t = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.runIfDue() }
+    let t = Timer(timeInterval: 3600, repeats: true) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self else { return timer.invalidate() }
+        self.runIfDue()
+      }
     }
     t.tolerance = 300
     RunLoop.main.add(t, forMode: .common)
@@ -319,9 +356,49 @@ public final class BackupCenter: ObservableObject {
       guard let typed = askPassword() else { return }
       password = typed
     }
+    guard !busy else { return }
+    busy = true
+    let typedPassword = password
+    Task { [weak self] in
+      // Opening a password-protected backup is deliberately slow (key derivation), so keep it off the main actor.
+      let opened = await Task.detached(priority: .userInitiated) { () -> Result<BackupPayload, Error> in
+        do {
+          let plain = try BackupFormat.open(file, password: typedPassword)
+          return .success(try PropertyListDecoder().decode(BackupPayload.self, from: plain))
+        } catch {
+          return .failure(error)
+        }
+      }.value
+      guard let self else { return }
+      self.busy = false
+      switch opened {
+      case .success(let payload): self.apply(payload)
+      case .failure(let error): self.alert(String(localized: "Couldn't restore"), error.localizedDescription)
+      }
+    }
+  }
+
+  /// Shows what is in the backup and where it came from before anything is overwritten.
+  private func confirmRestore(_ payload: BackupPayload) -> Bool {
+    let known = Dictionary(sectionsProvider().map { ($0.id, $0.title) }, uniquingKeysWith: { $1 })
+    let when = payload.createdAt.formatted(date: .abbreviated, time: .shortened)
+    var lines = [String(localized: "Made on \(when)") + (payload.appVersion.isEmpty ? "" : " · Kitbag \(payload.appVersion)")]
+    if !payload.settings.isEmpty { lines.append("• " + String(localized: "Settings")) }
+    for id in payload.sections.keys.sorted() { lines.append("• " + (known[id] ?? id)) }
+    let a = NSAlert()
+    a.messageText = String(localized: "Restore this backup?")
+    a.informativeText =
+      lines.joined(separator: "\n") + "\n\n"
+      + String(localized: "Matching settings and data on this Mac are replaced or merged with what is in the backup.")
+    a.addButton(withTitle: String(localized: "Restore"))
+    a.addButton(withTitle: String(localized: "Cancel"))
+    NSApp.activate(ignoringOtherApps: true)
+    return a.runModal() == .alertFirstButtonReturn
+  }
+
+  private func apply(_ payload: BackupPayload) {
+    guard confirmRestore(payload) else { return }
     do {
-      let plain = try BackupFormat.open(file, password: password)
-      let payload = try PropertyListDecoder().decode(BackupPayload.self, from: plain)
       var lines: [String] = []
       if !payload.settings.isEmpty {
         try Self.applySettings(payload.settings, to: defaults)

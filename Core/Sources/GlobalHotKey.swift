@@ -5,17 +5,23 @@ import Foundation
 @MainActor
 public final class GlobalHotKey {
   private static var nextID: UInt32 = 1
-  private static var table: [UInt32: GlobalHotKey] = [:]
+  /// Weak, so a hot key that is dropped without `unregister()` neither leaks nor keeps firing.
+  private final class Entry { weak var key: GlobalHotKey?; init(_ k: GlobalHotKey) { key = k } }
+  private static var table: [UInt32: Entry] = [:]
   private static var handlerInstalled = false
 
   private let id: UInt32
-  private var ref: EventHotKeyRef?
+  nonisolated(unsafe) private var ref: EventHotKeyRef?
   public var onPress: (() -> Void)?
 
   public init() {
     id = Self.nextID
     Self.nextID += 1
     Self.installHandler()
+  }
+
+  deinit {
+    if let ref { UnregisterEventHotKey(ref) }
   }
 
   /// False if another app already owns this shortcut.
@@ -28,7 +34,8 @@ public final class GlobalHotKey {
       keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &newRef)
     guard status == noErr, let newRef else { return false }
     ref = newRef
-    Self.table[id] = self
+    Self.table = Self.table.filter { $0.value.key != nil }
+    Self.table[id] = Entry(self)
     return true
   }
 
@@ -52,7 +59,7 @@ public final class GlobalHotKey {
           MemoryLayout<EventHotKeyID>.size, nil, &hk)
         let id = hk.id
         DispatchQueue.main.async {
-          MainActor.assumeIsolated { GlobalHotKey.table[id]?.onPress?() }
+          MainActor.assumeIsolated { GlobalHotKey.table[id]?.key?.onPress?() }
         }
         return noErr
       }, 1, &spec, nil, nil)

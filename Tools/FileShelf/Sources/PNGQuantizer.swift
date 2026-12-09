@@ -49,21 +49,30 @@ enum PNGQuantizer {
 
   private typealias RGBA = (r: UInt8, g: UInt8, b: UInt8, a: UInt8)
 
+  /// Colors and alpha share one lookup key: 5-5-5 bits of color, then 4 bits of alpha (fully
+  /// opaque on its own, the translucent range in eight steps), so a faint shadow and a nearly
+  /// solid edge never share a palette entry.
+  private static let keySpace = 1 << 19
+
+  private static func key(_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Int {
+    let alpha = a >= 255 ? 0 : 1 + (a >> 5)
+    return (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (alpha << 15)
+  }
+
   private static func makePalette(_ px: [UInt8], count: Int) -> [RGBA] {
     // Histogram on 5-5-5-4 bit bins, keeping the exact average of each bin.
-    var n = [Int](repeating: 0, count: 65536)
-    var sum = [Int](repeating: 0, count: 65536 * 4)
+    var n = [Int](repeating: 0, count: keySpace)
+    var sum = [Int](repeating: 0, count: keySpace * 4)
     for i in stride(from: 0, to: px.count, by: 4) {
       let a = Int(px[i + 3])
       if a == 0 { continue }
       let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
-      let key = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10)  // 15 bits of color
-      let slot = key + (a >= 255 ? 0 : 32768)  // opaque and translucent colors kept apart
+      let slot = key(r, g, b, a)
       n[slot] += 1
       sum[slot * 4] += r; sum[slot * 4 + 1] += g; sum[slot * 4 + 2] += b; sum[slot * 4 + 3] += a
     }
     var bins: [Int] = []
-    for i in 0..<65536 where n[i] > 0 { bins.append(i) }
+    for i in 0..<keySpace where n[i] > 0 { bins.append(i) }
     if bins.isEmpty { return [(0, 0, 0, 255)] }
 
     func avg(_ b: Int, _ c: Int) -> Int { sum[b * 4 + c] / n[b] }
@@ -105,7 +114,7 @@ enum PNGQuantizer {
     _ px: [UInt8], w: Int, h: Int, palette: [RGBA], firstColor: Int, clearIndex: Int
   ) -> [UInt8] {
     var out = [UInt8](repeating: 0, count: w * h)
-    var cache = [Int16](repeating: -1, count: 65536 * 2)
+    var cache = [Int16](repeating: -1, count: keySpace)
     var errNow = [Float](repeating: 0, count: (w + 2) * 3)
     var errNext = [Float](repeating: 0, count: (w + 2) * 3)
 
@@ -129,9 +138,9 @@ enum PNGQuantizer {
         let r = max(0, min(255, Int(Float(px[i]) + errNow[e])))
         let g = max(0, min(255, Int(Float(px[i + 1]) + errNow[e + 1])))
         let b = max(0, min(255, Int(Float(px[i + 2]) + errNow[e + 2])))
-        let key = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (a >= 255 ? 0 : 32768)
-        var idx = Int(cache[key])
-        if idx < 0 { idx = nearest(r, g, b, a); cache[key] = Int16(idx) }
+        let slot = key(r, g, b, a)
+        var idx = Int(cache[slot])
+        if idx < 0 { idx = nearest(r, g, b, a); cache[slot] = Int16(idx) }
         out[y * w + x] = UInt8(idx)
         let p = palette[idx]
         let er = [Float(r - Int(p.r)), Float(g - Int(p.g)), Float(b - Int(p.b))]

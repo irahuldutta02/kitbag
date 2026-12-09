@@ -86,9 +86,16 @@ public struct DiagnosticsPage: View {
         Button("Copy log file") { copy(diag.copyLogFile(), "Log file copied. Paste it where files are accepted.") }
         Button("Show in Finder") { diag.revealInFinder() }
         Spacer(minLength: 0)
-        Button("Delete old logs", role: .destructive) { diag.clearOldLogs() }
+        Button("Delete old logs", role: .destructive) {
+          if Shell.confirm(
+            String(localized: "Delete old logs?"),
+            String(localized: "The log being recorded now is kept."),
+            action: String(localized: "Delete"))
+          {
+            diag.clearOldLogs()
+          }
+        }
       }
-      .disabled(false)
       if let note {
         Text(note).font(.caption).foregroundStyle(.secondary)
       }
@@ -111,11 +118,15 @@ public struct DiagnosticsPage: View {
     noteBox.value = ok ? message : "There is no log to copy yet."
   }
 
+  private static let day: DateFormatter = {
+    let f = DateFormatter()
+    f.dateStyle = .medium
+    f.timeStyle = .none
+    return f
+  }()
+
   private static func stamp(_ d: Date?) -> String {
     guard let d else { return "-" }
-    let day = DateFormatter()
-    day.dateStyle = .medium
-    day.timeStyle = .none
     return "\(day.string(from: d)), \(clock.string(from: d))"
   }
 

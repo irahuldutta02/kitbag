@@ -15,6 +15,15 @@ public final class FloatingWindow: NSPanel {
     animationBehavior = .none
   }
 
+  /// Drops the hosted view when the window closes, so a window closed with its title-bar button
+  /// doesn't keep its content (and anything secret in it) alive.
+  public var releasesContentOnClose = false
+
+  public override func close() {
+    super.close()
+    if releasesContentOnClose { contentViewController = nil }
+  }
+
   public override var canBecomeKey: Bool { true }
   public override var canBecomeMain: Bool { true }
 }

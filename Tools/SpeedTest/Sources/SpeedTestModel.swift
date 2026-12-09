@@ -17,6 +17,8 @@ final class SpeedTestModel: ObservableObject {
   @Published private(set) var live: Double = 0
 
   private var task: Task<Void, Never>?
+  /// Identifies the current run: results of a cancelled or replaced run are dropped.
+  private var generation = 0
 
   var isRunning: Bool { [.ping, .download, .upload].contains(phase) }
 
@@ -27,10 +29,13 @@ final class SpeedTestModel: ObservableObject {
     download = nil
     upload = nil
     live = 0
-    task = Task { await run() }
+    generation += 1
+    let gen = generation
+    task = Task { await run(gen) }
   }
 
   func cancel() {
+    generation += 1
     task?.cancel()
     task = nil
     if isRunning { phase = .idle }
@@ -46,22 +51,28 @@ final class SpeedTestModel: ObservableObject {
     live = 0
   }
 
-  private func run() async {
+  private func run(_ gen: Int) async {
+    func current() -> Bool { !Task.isCancelled && gen == generation }
+    let onLive: @Sendable (Double) -> Void = { [weak self] v in
+      Task { @MainActor in
+        if let self, self.generation == gen { self.live = v }
+      }
+    }
     phase = .ping
-    guard let p = await Self.measurePing() else { return fail() }
+    let p = await Self.measurePing()
+    guard current() else { return }
+    guard let p else { return fail() }
     ping = p
-    if Task.isCancelled { return }
 
     phase = .download
     live = 0
     var req = URLRequest(url: URL(string: Self.downURL + "50000000")!)
     req.cachePolicy = .reloadIgnoringLocalCacheData
     NetworkMonitor.note("Speed test download", req.url?.absoluteString ?? "")
-    let down = await SpeedProbe { [weak self] v in Task { @MainActor in self?.live = v } }
-      .run(request: req, body: nil, timeout: Self.phaseSeconds)
-    guard let d = down else { return Task.isCancelled ? () : fail() }
+    let down = await SpeedProbe(onLive: onLive).run(request: req, body: nil, timeout: Self.phaseSeconds)
+    guard current() else { return }
+    guard let d = down else { return fail() }
     download = d
-    if Task.isCancelled { return }
 
     phase = .upload
     live = 0
@@ -69,9 +80,9 @@ final class SpeedTestModel: ObservableObject {
     up.httpMethod = "POST"
     NetworkMonitor.note("Speed test upload", up.url?.absoluteString ?? "")
     let body = Data(count: 25_000_000)  // released when this function returns
-    let u = await SpeedProbe { [weak self] v in Task { @MainActor in self?.live = v } }
-      .run(request: up, body: body, timeout: Self.phaseSeconds)
-    guard let u else { return Task.isCancelled ? () : fail() }
+    let u = await SpeedProbe(onLive: onLive).run(request: up, body: body, timeout: Self.phaseSeconds)
+    guard current() else { return }
+    guard let u else { return fail() }
     upload = u
     live = 0
     phase = .done
@@ -89,7 +100,9 @@ final class SpeedTestModel: ObservableObject {
     for i in 0..<4 {
       if Task.isCancelled { return nil }
       let t0 = Date()
-      guard (try? await session.data(from: url)) != nil else { return nil }
+      guard let (_, response) = try? await session.data(from: url),
+        let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
+      else { return nil }
       if i > 0 { times.append(Date().timeIntervalSince(t0) * 1000) }
     }
     return times.sorted()[1]

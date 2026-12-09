@@ -2,11 +2,12 @@ import AppKit
 import KitbagCore
 import SwiftUI
 
-/// The Dev Tools tab: two quick tools on top, then Docker/databases and runtime defaults.
+/// The Dev Tools tab: quick tools on top, then GitHub accounts, Docker/databases and runtime defaults.
 struct DevToolsView: View {
   @ObservedObject var model: DevToolsModel
   @ObservedObject var services: ServicesModel
   @ObservedObject var versions: VersionsModel
+  @ObservedObject var github: GitHubModel
 
   var body: some View {
     VStack(spacing: 10) {
@@ -21,10 +22,19 @@ struct DevToolsView: View {
           "Ports", subtitle: "Port manager", symbol: "network", tint: .teal,
           action: { NotificationCenter.default.post(name: .kitbagOpenPopup, object: "portmanager") })
       }
-      if services.dockerReady { ServicesCard(model: services, copy: model.copy) }
-      VersionsCard(model: versions)
+      MeasuredScroll(maxHeight: 360) {
+        VStack(spacing: 10) {
+          GitHubCard(model: github, copy: model.copy)
+          if services.dockerReady { ServicesCard(model: services, copy: model.copy) }
+          VersionsCard(model: versions)
+        }
+        .padding(.vertical, 1)
+      }
     }
-    .onAppear { Task { await versions.refresh() } }
+    .onAppear {
+      Task { await versions.refresh() }
+      Task { await github.refresh() }
+    }
   }
 
   private func toolTile(
@@ -291,13 +301,15 @@ struct BlockSection<Content: View>: View {
   }
 }
 
-/// Settings for the Dev Tools tab: one block each for Node.js, Python, Docker, MongoDB, PostgreSQL, Valkey.
+/// Settings for the Dev Tools tab: GitHub CLI, Node.js, Python, Docker, MongoDB, PostgreSQL, Valkey.
 struct DevToolsSettingsView: View {
   @ObservedObject var model: ServicesModel
   @ObservedObject var versions: VersionsModel
+  @ObservedObject var github: GitHubModel
 
   var body: some View {
     VStack(spacing: 14) {
+      GitHubSettingsBlock(model: github)
       ForEach(VersionsModel.Kind.allCases) { RuntimeBlock(kind: $0, model: versions) }
       dockerBlock
       ForEach(ServicesModel.services) { serviceBlock($0) }
@@ -310,6 +322,7 @@ struct DevToolsSettingsView: View {
     .listRowBackground(Color.clear)
     .listRowInsets(EdgeInsets())
     .onAppear {
+      Task { await github.refresh() }
       Task { await versions.refresh() }
       Task { await model.refresh() }
     }
@@ -597,7 +610,7 @@ struct InstallField: View {
         }
       }
     } label: {
-      Text("Recent")
+      Text("Available versions")
     }
     .menuStyle(.borderlessButton)
     .fixedSize()

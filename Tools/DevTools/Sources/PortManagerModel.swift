@@ -202,7 +202,10 @@ final class PortManagerModel: ObservableObject {
 
   func matches(_ p: ListeningPort) -> Bool {
     let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
-    return q.isEmpty || String(p.port).contains(q) || p.command.lowercased().contains(q)
+    if q.isEmpty || String(p.port).contains(q) || p.command.lowercased().contains(q) { return true }
+    let l = label(for: p)
+    return displayName(for: p).lowercased().contains(q) || l.title.lowercased().contains(q)
+      || l.detail.lowercased().contains(q)
   }
 
   func listeners(on port: Int) -> [ListeningPort] { listening.filter { $0.port == port } }
@@ -284,7 +287,10 @@ final class PortManagerModel: ObservableObject {
     guard !targets.isEmpty else { return }
     lastError = nil
     var accepted = Set<pid_t>()
+    // When each process started, so the forced stop can tell it is still the same one.
+    var started: [pid_t: UInt64] = [:]
     for pid in targets {
+      started[pid] = Self.startTime(of: pid)
       if Darwin.kill(pid, SIGTERM) == 0 {
         accepted.insert(pid)
       } else if errno == EPERM {
@@ -296,15 +302,27 @@ final class PortManagerModel: ObservableObject {
     listening.removeAll { accepted.contains($0.pid) }
     Task { [weak self] in
       try? await Task.sleep(nanoseconds: 2_000_000_000)
-      for pid in accepted where Darwin.kill(pid, 0) == 0 { Darwin.kill(pid, SIGKILL) }
+      for pid in accepted where Darwin.kill(pid, 0) == 0 {
+        // A pid that was recycled for another process in the meantime is left alone.
+        if let was = started[pid], Self.startTime(of: pid) != was { continue }
+        Darwin.kill(pid, SIGKILL)
+      }
       try? await Task.sleep(nanoseconds: 400_000_000)
       self?.stopping.subtract(accepted)
       await self?.refresh()
     }
   }
 
+  /// The moment a process started (microseconds since 1970), or nil if it isn't there.
+  nonisolated static func startTime(of pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+
   func killGroup(_ g: PortGroup) {
-    let pids = runningPIDs(in: g)
+    var pids = runningPIDs(in: g)
     guard !pids.isEmpty else { return }
     if confirmKills {
       let ok = Shell.confirm(
@@ -312,6 +330,8 @@ final class PortManagerModel: ObservableObject {
         String(localized: "\(pids.count) process(es) on \(g.ports.count) port(s) will be stopped."),
         action: String(localized: "Stop All"))
       guard ok else { return }
+      // The dialog can sit open for a long time: stop what runs in the group now, not what ran then.
+      pids = runningPIDs(in: g)
     }
     kill(pids: pids)
   }

@@ -174,8 +174,9 @@ public final class VideoMediaEngine: @unchecked Sendable {
     p.standardError = FileHandle.nullDevice
     do {
       try p.run()
-      p.waitUntilExit()
+      // Read before waiting: a full pipe would otherwise stall ffmpeg and the wait forever.
       let data = pipe.fileHandleForReading.readDataToEndOfFile()
+      p.waitUntilExit()
       let firstLine = String(decoding: data, as: UTF8.self).split(separator: "\n").first.map(String.init)
       // e.g. "ffmpeg version 7.1 Copyright ..." -> "7.1"
       if let line = firstLine {
@@ -202,8 +203,9 @@ public final class VideoMediaEngine: @unchecked Sendable {
     {
       p = String(p.dropFirst().dropLast())
     }
-    // Unescape backslash-escaped characters (e.g. "My\ Movies")
-    if p.contains("\\") {
+    // Unescape backslash-escaped characters (e.g. "My\ Movies") - but only for a path that doesn't
+    // exist as typed, since a real file name may contain a literal backslash.
+    if p.contains("\\"), !FileManager.default.fileExists(atPath: Self.tildeExpanded(p)) {
       var out = ""
       var iter = p.makeIterator()
       while let c = iter.next() {
@@ -229,6 +231,23 @@ public final class VideoMediaEngine: @unchecked Sendable {
     }
     let resolved = URL(fileURLWithPath: p).standardizedFileURL.path
     return resolved
+  }
+
+  private static func tildeExpanded(_ p: String) -> String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    if p == "~" { return home }
+    if p.hasPrefix("~/") { return (home as NSString).appendingPathComponent(String(p.dropFirst(2))) }
+    return p
+  }
+
+  /// The longest position (about a month) any request may name; anything beyond is junk.
+  public static let maxSeconds: Double = 86_400 * 30
+
+  /// A usable position in seconds from user input, or nil if it isn't a finite, in-range number.
+  public static func parseSeconds(_ raw: String?, default value: Double = 0) -> Double? {
+    guard let raw, !raw.isEmpty else { return value }
+    guard let d = Double(raw), d.isFinite, d >= 0, d <= maxSeconds else { return nil }
+    return d
   }
 
   public static func isVideoPath(_ path: String) -> Bool {
@@ -345,8 +364,7 @@ public final class VideoMediaEngine: @unchecked Sendable {
       throw MediaEngineError.probeFailed("Failed to launch ffprobe: \(error.localizedDescription)")
     }
 
-    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+    let (outData, errData) = Self.drain(outPipe, errPipe)
     p.waitUntilExit()
 
     guard p.terminationStatus == 0 else {
@@ -360,6 +378,22 @@ public final class VideoMediaEngine: @unchecked Sendable {
     probeCache[cacheKey] = parsed
     lock.unlock()
     return parsed
+  }
+
+  /// Reads stdout and stderr at the same time. Reading one to the end before the other deadlocks as
+  /// soon as the other fills its pipe buffer.
+  private static func drain(_ outPipe: Pipe, _ errPipe: Pipe) -> (out: Data, err: Data) {
+    final class Box: @unchecked Sendable { var data = Data() }
+    let errBox = Box()
+    let group = DispatchGroup()
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+      errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+      group.leave()
+    }
+    let out = outPipe.fileHandleForReading.readDataToEndOfFile()
+    group.wait()
+    return (out, errBox.data)
   }
 
   private struct FFProbeResponse: Decodable {
@@ -555,9 +589,8 @@ public final class VideoMediaEngine: @unchecked Sendable {
     p.arguments = args
     p.standardInput = FileHandle.nullDevice
     let outPipe = Pipe()
-    let errPipe = Pipe()
     p.standardOutput = outPipe
-    p.standardError = errPipe
+    p.standardError = FileHandle.nullDevice  // never read, so it must not be a pipe that can fill up
 
     do {
       try p.run()
@@ -566,7 +599,6 @@ public final class VideoMediaEngine: @unchecked Sendable {
     }
 
     let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-    _ = errPipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
 
     guard p.terminationStatus == 0, !outData.isEmpty else {
@@ -615,6 +647,8 @@ public final class VideoMediaEngine: @unchecked Sendable {
     let sem = DispatchSemaphore(value: 0)
     thumbQueue.addOperation {
       defer { sem.signal() }
+      // Another request for the same file may have finished while this one waited in the queue.
+      if let cached = try? Data(contentsOf: dst), !cached.isEmpty { result = cached; return }
       for seek in ["60", "10", "0"] {
         let tmp = dir.appendingPathComponent("\(digest)-\(UUID().uuidString).jpg")
         let p = Process()
@@ -629,7 +663,7 @@ public final class VideoMediaEngine: @unchecked Sendable {
         do { try p.run() } catch { return }
         p.waitUntilExit()
         if let d = try? Data(contentsOf: tmp), !d.isEmpty {
-          try? FileManager.default.moveItem(at: tmp, to: dst)
+          Self.publish(tmp, as: dst)
           result = d
           return
         }
@@ -643,6 +677,7 @@ public final class VideoMediaEngine: @unchecked Sendable {
   /// Where a stream-copy seek to `time` really lands. ffmpeg picks its own (cued) keyframe, which can be
   /// several seconds before `time`, so ask ffmpeg itself instead of guessing from the packet list.
   public func keyframeTime(file: String, time: Double, customFFmpegPath: String = "") -> Double {
+    guard time.isFinite, time <= Self.maxSeconds else { return 0 }
     let path = Self.expandPath(file)
     let bins = Self.resolveBinaries(customFFmpegPath: customFFmpegPath)
     guard time > 0, Self.isVideoPath(path), let ffmpeg = bins.ffmpeg, let ffprobe = bins.ffprobe else { return 0 }
@@ -683,7 +718,8 @@ public final class VideoMediaEngine: @unchecked Sendable {
   public func frameJPEG(file: String, time: Double, customFFmpegPath: String = "") -> Data? {
     let path = Self.expandPath(file)
     guard Self.isVideoPath(path), FileManager.default.fileExists(atPath: path) else { return nil }
-    let bucket = max(0, Int((time / 5).rounded())) * 5
+    guard time.isFinite else { return nil }
+    let bucket = Int((min(max(time, 0), Self.maxSeconds) / 5).rounded()) * 5
     let attrs = try? FileManager.default.attributesOfItem(atPath: path)
     let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
     let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
@@ -699,6 +735,7 @@ public final class VideoMediaEngine: @unchecked Sendable {
     let sem = DispatchSemaphore(value: 0)
     frameQueue.addOperation {
       defer { sem.signal() }
+      if let cached = try? Data(contentsOf: dst), !cached.isEmpty { result = cached; return }
       let tmp = dir.appendingPathComponent("\(digest)-\(bucket)-\(UUID().uuidString).jpg")
       let p = Process()
       p.executableURL = URL(fileURLWithPath: ffmpeg)
@@ -711,7 +748,7 @@ public final class VideoMediaEngine: @unchecked Sendable {
       do { try p.run() } catch { return }
       p.waitUntilExit()
       if let d = try? Data(contentsOf: tmp), !d.isEmpty {
-        try? FileManager.default.moveItem(at: tmp, to: dst)
+        Self.publish(tmp, as: dst)
         result = d
       } else {
         try? FileManager.default.removeItem(at: tmp)
@@ -719,6 +756,11 @@ public final class VideoMediaEngine: @unchecked Sendable {
     }
     sem.wait()
     return result
+  }
+
+  /// Moves a finished temporary file into the cache; if the cache entry already exists, drops the temporary one.
+  private static func publish(_ tmp: URL, as dst: URL) {
+    do { try FileManager.default.moveItem(at: tmp, to: dst) } catch { try? FileManager.default.removeItem(at: tmp) }
   }
 
   public func desktopWallpaperJPEG() -> Data? {

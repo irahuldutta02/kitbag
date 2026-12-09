@@ -25,7 +25,7 @@ struct SystemSnapshot: Equatable {
 /// All samplers use direct system APIs (no subprocesses).
 struct SystemSampler {
   private var prevCPU: [UInt32]?
-  private var prevNet: [String: (rx: UInt32, tx: UInt32)] = [:]
+  private var prevNet: [String: (rx: UInt64, tx: UInt64)] = [:]
   private var prevTime: Date?
   private var storage: (used: UInt64, total: UInt64) = (0, 0)
   private var ticks = 0
@@ -57,14 +57,17 @@ struct SystemSampler {
     var up: UInt64 = 0
     for (name, cur) in net {
       if let p = prevNet[name] {
-        down += UInt64(cur.rx &- p.rx)
-        up += UInt64(cur.tx &- p.tx)
+        // A counter that went backwards was reset (reconnect, sleep): that interval counts as zero.
+        down &+= cur.rx >= p.rx ? cur.rx - p.rx : 0
+        up &+= cur.tx >= p.tx ? cur.tx - p.tx : 0
       }
     }
     prevNet = net
     if dt > 0 {
-      s.netDown = Double(down) / dt
-      s.netUp = Double(up) / dt
+      // Finite and within what the formatters can show, whatever the clock or counters did.
+      func clamp(_ v: Double) -> Double { v.isFinite ? min(max(v, 0), 1e15) : 0 }
+      s.netDown = clamp(Double(down) / dt)
+      s.netUp = clamp(Double(up) / dt)
     }
     s.battery = Self.battery()
     s.battery?.health = health?.health
@@ -87,13 +90,16 @@ struct SystemSampler {
 
   // MARK: system calls
 
+  /// One send right for the whole run: `mach_host_self()` adds a user reference on every call.
+  private static let host: mach_port_t = mach_host_self()
+
   static func cpuTicks() -> [UInt32]? {
     var info = host_cpu_load_info()
     var count = mach_msg_type_number_t(
       MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
     let kr = withUnsafeMutablePointer(to: &info) {
       $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-        host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+        host_statistics(host, HOST_CPU_LOAD_INFO, $0, &count)
       }
     }
     guard kr == KERN_SUCCESS else { return nil }
@@ -108,15 +114,17 @@ struct SystemSampler {
       MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
     let kr = withUnsafeMutablePointer(to: &stats) {
       $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-        host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+        host_statistics64(host, HOST_VM_INFO64, $0, &count)
       }
     }
     guard kr == KERN_SUCCESS else { return (0, total) }
-    // Activity Monitor's "Memory Used": app (internal - purgeable) + wired + compressed.
-    let pages =
-      UInt64(stats.internal_page_count) &- UInt64(stats.purgeable_count)
-      &+ UInt64(stats.wire_count) &+ UInt64(stats.compressor_page_count)
-    return (min(pages &* UInt64(getpagesize()), total), total)
+    // Activity Monitor's "Memory Used": app (internal - purgeable) + wired + compressed. The
+    // counters are read separately, so purgeable can briefly exceed internal: never go below zero.
+    let internalPages = UInt64(stats.internal_page_count), purgeable = UInt64(stats.purgeable_count)
+    let app = internalPages > purgeable ? internalPages - purgeable : 0
+    let pages = app + UInt64(stats.wire_count) + UInt64(stats.compressor_page_count)
+    // The kernel's page size (16 KB on Apple Silicon, even under Rosetta where getpagesize() says 4 KB).
+    return (min(pages * UInt64(vm_kernel_page_size), total), total)
   }
 
   static func storage() -> (used: UInt64, total: UInt64) {
@@ -126,12 +134,42 @@ struct SystemSampler {
     guard let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: keys),
       let total = v.volumeTotalCapacity, let free = v.volumeAvailableCapacityForImportantUsage
     else { return (0, 0) }
-    return (UInt64(max(0, Int64(total) - free)), UInt64(total))
+    return (UInt64(max(0, Int64(total) - Int64(free))), UInt64(max(0, total)))
   }
 
-  /// Per-interface 32-bit byte counters for physical ("en*") interfaces.
-  static func netCounters() -> [String: (rx: UInt32, tx: UInt32)] {
-    var result: [String: (rx: UInt32, tx: UInt32)] = [:]
+  /// Per-interface byte counters for physical ("en*") interfaces. The 64-bit counters from the
+  /// routing table don't wrap every 4 GB the way `getifaddrs`' 32-bit ones do.
+  static func netCounters() -> [String: (rx: UInt64, tx: UInt64)] {
+    var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+    var length = 0
+    guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return legacyNetCounters() }
+    var buffer = [UInt8](repeating: 0, count: length)
+    guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return legacyNetCounters() }
+    var result: [String: (rx: UInt64, tx: UInt64)] = [:]
+    var offset = 0
+    buffer.withUnsafeBytes { raw in
+      while offset + MemoryLayout<if_msghdr>.size <= length {
+        let header = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
+        let size = Int(header.ifm_msglen)
+        guard size > 0, offset + size <= length else { break }
+        if Int32(header.ifm_type) == RTM_IFINFO2, size >= MemoryLayout<if_msghdr2>.size {
+          let m = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
+          var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+          if if_indextoname(UInt32(m.ifm_index), &name) != nil {
+            let n = String(cString: name)
+            if n.hasPrefix("en"), UInt32(m.ifm_flags) & UInt32(IFF_UP) != 0 {
+              result[n] = (m.ifm_data.ifi_ibytes, m.ifm_data.ifi_obytes)
+            }
+          }
+        }
+        offset += size
+      }
+    }
+    return result
+  }
+
+  private static func legacyNetCounters() -> [String: (rx: UInt64, tx: UInt64)] {
+    var result: [String: (rx: UInt64, tx: UInt64)] = [:]
     var head: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&head) == 0, let first = head else { return result }
     defer { freeifaddrs(head) }
@@ -143,7 +181,7 @@ struct SystemSampler {
       let name = String(cString: ifa.ifa_name)
       guard name.hasPrefix("en"), ifa.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
       let d = data.assumingMemoryBound(to: if_data.self).pointee
-      result[name] = (d.ifi_ibytes, d.ifi_obytes)
+      result[name] = (UInt64(d.ifi_ibytes), UInt64(d.ifi_obytes))
     }
     return result
   }

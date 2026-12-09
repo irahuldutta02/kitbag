@@ -90,11 +90,15 @@ public final class NetworkMonitor: ObservableObject {
 
   private nonisolated static func pids() -> [Int32] {
     var all: [Int32] = [getpid()]
+    var seen: Set<Int32> = [getpid()]
     var i = 0
     while i < all.count && all.count < 64 {
       var buf = [Int32](repeating: 0, count: 64)
+      // proc_listchildpids returns how many PIDs it wrote (not a byte count).
       let n = proc_listchildpids(all[i], &buf, Int32(buf.count * MemoryLayout<Int32>.size))
-      if n > 0 { all += buf.prefix(Int(n) / MemoryLayout<Int32>.size).filter { $0 > 0 } }
+      if n > 0 {
+        for pid in buf.prefix(min(Int(n), buf.count)) where pid > 0 && seen.insert(pid).inserted { all.append(pid) }
+      }
       i += 1
     }
     return all
@@ -155,17 +159,25 @@ public final class NetworkMonitor: ObservableObject {
     for p in pids { args += ["-p", "\(p)"] }
     let text = run("/usr/bin/nettop", args)
     // Rows look like: "tcp4 192.168.1.2:5000<->1.2.3.4:443,123,456," under a process line.
+    // Keyed by the socket's own (local, remote) pair; several sockets can share one remote endpoint.
     var bytes: [String: (Int64, Int64)] = [:]
+    var byRemote: [String: (Int64, Int64)] = [:]
+    var remoteCount: [String: Int] = [:]
     for line in text.split(separator: "\n") {
       let f = line.split(separator: ",", omittingEmptySubsequences: false)
       guard f.count >= 3, let i = Int64(f[1]), let o = Int64(f[2]) else { continue }
-      let flow = String(f[0])
+      var flow = String(f[0])
       guard let r = flow.range(of: "<->") else { continue }
       let remote = String(flow[r.upperBound...])
-      bytes[remote] = (i, o)
+      flow = String(flow[..<r.lowerBound])
+      let local = flow.split(separator: " ").last.map(String.init) ?? flow
+      bytes["\(local)<->\(remote)"] = (i, o)
+      byRemote[remote] = (i, o)
+      remoteCount[remote, default: 0] += 1
     }
     return conns.map { c in
-      guard let b = bytes[c.remote] else { return c }
+      // Fall back to the remote endpoint alone only when exactly one socket talks to it.
+      guard let b = bytes["\(c.local)<->\(c.remote)"] ?? (remoteCount[c.remote] == 1 ? byRemote[c.remote] : nil) else { return c }
       return NetworkConnection(
         process: c.process, pid: c.pid, proto: c.proto, local: c.local, remote: c.remote,
         state: c.state, bytesIn: b.0, bytesOut: b.1)

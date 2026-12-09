@@ -10,12 +10,48 @@ enum TermColor: Equatable {
 struct TermCell: Equatable {
   static let bold: UInt8 = 1, dim: UInt8 = 2, italic: UInt8 = 4, underline: UInt8 = 8
   static let inverse: UInt8 = 16, strike: UInt8 = 32, hidden: UInt8 = 64
+  /// On the last cell of a row whose text goes on in the next row (a long line the terminal wrapped).
+  static let wrapped: UInt8 = 128
   var scalar: Unicode.Scalar = " "
   var fg: TermColor = .none
   var bg: TermColor = .none
   var flags: UInt8 = 0
   /// The right half of a double-width character: drawn as part of the cell before it.
   var spacer = false
+}
+
+/// The lines that have scrolled off the top. Dropping the oldest is cheap (a start index that is
+/// compacted now and then), so a program printing without end doesn't slow down once the limit is reached.
+struct LineBuffer {
+  private var storage: [[TermCell]] = []
+  private var head = 0
+
+  var count: Int { storage.count - head }
+  var isEmpty: Bool { count == 0 }
+  var indices: Range<Int> { 0..<count }
+
+  subscript(_ i: Int) -> [TermCell] {
+    get { storage[head + i] }
+    set { storage[head + i] = newValue }
+  }
+
+  mutating func append(_ line: [TermCell], limit: Int) {
+    storage.append(line)
+    if count > limit { head += count - limit }
+    if head > 4096, head > storage.count / 2 {
+      storage.removeFirst(head)
+      head = 0
+    }
+  }
+
+  mutating func removeLast() -> [TermCell] { storage.removeLast() }
+
+  mutating func removeAll() {
+    storage.removeAll()
+    head = 0
+  }
+
+  var all: ArraySlice<[TermCell]> { storage[head...] }
 }
 
 /// The text of a terminal: a grid of cells with scrollback, driven by the bytes a program prints.
@@ -25,8 +61,9 @@ final class TerminalScreen {
   private(set) var cols: Int
   private(set) var rows: Int
   private(set) var lines: [[TermCell]]
-  private(set) var scrollback: [[TermCell]] = []
-  let scrollbackLimit = 5000
+  private(set) var scrollback = LineBuffer()
+  /// How many lines of earlier output are kept to scroll back to.
+  let scrollbackLimit = 30_000
   /// Lines that moved into the scrollback since this was last read; lets a scrolled-back view stay put.
   var pushed = 0
 
@@ -66,9 +103,26 @@ final class TerminalScreen {
 
   /// Everything printed so far as plain text, scrollback first.
   var text: String {
-    var all = scrollback + lines
+    var all = Array(scrollback.all) + lines
     while let last = all.last, last.allSatisfy({ $0.scalar == " " }) { all.removeLast() }
-    return all.map(Self.string).joined(separator: "\n")
+    return Self.join(all)
+  }
+
+  /// Rows as text. A row the terminal wrapped is joined to the next one, so a long line copies as one line.
+  static func join(_ rows: [[TermCell]]) -> String {
+    var out = ""
+    for (i, row) in rows.enumerated() {
+      let wrapped = row.contains { $0.flags & TermCell.wrapped != 0 }
+      if wrapped {
+        var s = String.UnicodeScalarView()
+        for c in row where !c.spacer { s.append(c.scalar) }
+        out += String(s)
+      } else {
+        out += string(row)
+        if i < rows.count - 1 { out += "\n" }
+      }
+    }
+    return out
   }
 
   static func string(_ line: [TermCell]) -> String {
@@ -92,7 +146,6 @@ final class TerminalScreen {
     let c = max(newCols, 2), r = max(newRows, 1)
     guard c != cols || r != rows else { return }
     for i in lines.indices { fit(&lines[i], to: c) }
-    for i in scrollback.indices { fit(&scrollback[i], to: c) }
     let blank = Array(repeating: TermCell(), count: c)
     if r < rows {
       // Lines that no longer fit move up into the scrollback (not on the alternate screen).
@@ -109,7 +162,9 @@ final class TerminalScreen {
       var add = r - rows
       while add > 0 {
         if !scrollback.isEmpty && !alternate {
-          lines.insert(scrollback.removeLast(), at: 0)
+          var restored = scrollback.removeLast()
+          fit(&restored, to: c)
+          lines.insert(restored, at: 0)
           cursorY += 1
         } else {
           lines.append(blank)
@@ -127,8 +182,9 @@ final class TerminalScreen {
   }
 
   private func fit(_ line: inout [TermCell], to width: Int) {
-    if line.count > width { line.removeLast(line.count - width) }
-    else if line.count < width { line += Array(repeating: TermCell(), count: width - line.count) }
+    // A line is never cut when the window gets narrower: what is past the edge is kept (and not
+    // drawn), so making the window wide again, or full screen and back, loses no text.
+    if line.count < width { line += Array(repeating: TermCell(), count: width - line.count) }
   }
 
   // MARK: Feeding
@@ -355,9 +411,22 @@ final class TerminalScreen {
   private func blankLine() -> [TermCell] { Array(repeating: blank(), count: cols) }
 
   private func push(_ line: [TermCell]) {
-    scrollback.append(line)
+    // Blank space at the end of a line costs memory for nothing: keep only what was written.
+    var kept = line
+    while let last = kept.last, last.scalar == " ", last.bg == .none, last.flags == 0, !last.spacer { kept.removeLast() }
+    scrollback.append(kept, limit: scrollbackLimit)
     pushed += 1
-    if scrollback.count > scrollbackLimit { scrollback.removeFirst(scrollback.count - scrollbackLimit) }
+  }
+
+  /// Before a cell is overwritten: if it is one half of a wide character, blank the other half.
+  private func unpair(at x: Int) {
+    guard x >= 0, x < lines[cursorY].count else { return }
+    if lines[cursorY][x].spacer {
+      if x > 0 { lines[cursorY][x - 1].scalar = " " }
+      lines[cursorY][x].spacer = false
+    } else if x + 1 < lines[cursorY].count, lines[cursorY][x + 1].spacer {
+      lines[cursorY][x + 1].spacer = false
+    }
   }
 
   private func put(_ s: Unicode.Scalar) {
@@ -366,13 +435,21 @@ final class TerminalScreen {
       return
     }
     if wrapPending && autoWrap {
+      lines[cursorY][cols - 1].flags |= TermCell.wrapped
       cursorX = 0
       lineFeed()
     }
     wrapPending = false
     if width == 2 && cursorX == cols - 1 {
-      if autoWrap { cursorX = 0; lineFeed() } else { return }
+      if autoWrap {
+        lines[cursorY][cols - 1].flags |= TermCell.wrapped
+        cursorX = 0
+        lineFeed()
+      } else { return }
     }
+    // Overwriting half of a double-width character blanks the other half.
+    unpair(at: cursorX)
+    if width == 2, cursorX + 1 < cols { unpair(at: cursorX + 1) }
     var cell = pen
     cell.scalar = s
     cell.spacer = false

@@ -113,11 +113,21 @@ final class MonitorModel: ObservableObject {
     if openGroups.contains(id) { openGroups.remove(id) } else { openGroups.insert(id) }
   }
 
+  /// When a process started (microseconds since 1970), or nil if it isn't there.
+  private static func startTime(of pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+
   func quit(_ g: ProcessGroup) { quit(name: g.name, appPath: g.appPath, pids: g.pids) }
   func quit(_ e: ProcessEntry) { quit(name: e.name, appPath: nil, pids: [e.pid]) }
 
   private func quit(name: String, appPath: String?, pids: [pid_t]) {
     guard !pids.contains(getpid()) else { return }  // never quits itself from here
+    var started: [pid_t: UInt64] = [:]
+    for pid in pids { started[pid] = Self.startTime(of: pid) }
     let alert = NSAlert()
     alert.messageText = String(localized: "Quit “\(name)”?")
     alert.informativeText =
@@ -132,9 +142,12 @@ final class MonitorModel: ObservableObject {
     notice = nil
     var failed = false
     for pid in pids {
+      // The alert can stay open a while: a process that has gone, or whose number now belongs to
+      // something else, must not be signalled.
+      if let was = started[pid], Self.startTime(of: pid) != was { continue }
       // Polite quit for regular apps; plain SIGTERM for helpers and services.
       if let app = NSRunningApplication(processIdentifier: pid), app.terminate() { continue }
-      if kill(pid, SIGTERM) != 0 { failed = true }
+      if kill(pid, SIGTERM) != 0, errno != ESRCH { failed = true }  // ESRCH: already gone
     }
     if failed { notice = String(localized: "Couldn't quit “\(name)” (not permitted).") }
     Task {

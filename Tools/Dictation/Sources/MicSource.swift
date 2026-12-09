@@ -18,6 +18,7 @@ final class MicSource: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @
 
   /// Starts delivering audio buffers on a background queue.
   func start(_ onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+    stop()  // never leave an earlier session running
     guard let device = Self.pickDevice(), let input = try? AVCaptureDeviceInput(device: device) else {
       throw MicError.noMicrophone
     }
@@ -30,12 +31,12 @@ final class MicSource: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @
     guard session.canAddInput(input), session.canAddOutput(output) else { throw MicError.noMicrophone }
     session.addInput(input)
     session.addOutput(output)
-    handler = onBuffer
+    setHandler(onBuffer)
     output.setSampleBufferDelegate(self, queue: queue)
     session.startRunning()
     guard session.isRunning else {
       output.setSampleBufferDelegate(nil, queue: nil)
-      handler = nil
+      setHandler(nil)
       throw MicError.noMicrophone
     }
     self.session = session
@@ -49,7 +50,13 @@ final class MicSource: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @
     session.stopRunning()
     session.inputs.forEach { session.removeInput($0) }
     session.outputs.forEach { session.removeOutput($0) }
-    handler = nil
+    setHandler(nil)
+  }
+
+  /// The handler is read on the capture queue, so it is only ever changed there; this also waits for
+  /// a buffer that is being delivered right now.
+  private func setHandler(_ h: (@Sendable (AVAudioPCMBuffer) -> Void)?) {
+    queue.sync { handler = h }
   }
 
   func captureOutput(

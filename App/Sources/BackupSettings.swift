@@ -5,13 +5,28 @@ import SwiftUI
 struct BackupSettingsSections: View {
   @ObservedObject private var backup = BackupCenter.shared
 
+  private func removePassword() {
+    guard
+      Shell.confirm(
+        String(localized: "Remove the backup password?"),
+        String(localized: "New backups will be locked to this Mac only. They can't be restored on another Mac, and existing password-protected backups still need the old password."),
+        action: String(localized: "Remove Password"))
+    else { return }
+    do {
+      try backup.setPassword(nil)
+      Toast.shared.show(String(localized: "Backup password removed."))
+    } catch {
+      Toast.shared.show(error.localizedDescription, error: true)
+    }
+  }
+
   var body: some View {
     Section {
       LabeledContent("Last backup") {
         if let d = backup.lastBackup {
           Text(d, format: .dateTime.day().month().year().hour().minute())
         } else {
-          Text("Never").foregroundStyle(.orange)
+          Label("Never", systemImage: "exclamationmark.triangle.fill").foregroundStyle(KitbagUI.warning)
         }
       }
       if let m = backup.lastMessage {
@@ -22,6 +37,7 @@ struct BackupSettingsSections: View {
           .disabled(backup.busy || backup.nothingSelected)
         Button("Back Up To…") { backup.backUpAs() }.disabled(backup.busy || backup.nothingSelected)
         Button { backup.restoreFromFile() } label: { Label("Restore…", systemImage: "square.and.arrow.down") }
+          .disabled(backup.busy)
       }
       VStack(alignment: .leading, spacing: 6) {
         HStack {
@@ -60,7 +76,7 @@ struct BackupSettingsSections: View {
       HStack {
         Button(backup.hasPassword ? "Change Password…" : "Set Password…") { backup.promptSetPassword() }
         if backup.hasPassword {
-          Button("Remove Password", role: .destructive) { try? backup.setPassword(nil) }
+          Button("Remove Password", role: .destructive) { removePassword() }
         }
       }
     } header: {

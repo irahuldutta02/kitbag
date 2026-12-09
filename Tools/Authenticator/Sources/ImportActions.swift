@@ -63,7 +63,7 @@ extension AuthenticatorModel {
     if r.unusable > 0 {
       text += " \(r.unusable) couldn't be imported (counter-based codes aren't supported, or the entry was damaged)."
     }
-    if let e = storageError, done.added == 0 { text = e }
+    if let e = importFailure, done.added == 0 { text = e }
     Dialogs.show(done.added > 0 ? "Import complete" : "Nothing new to import", text)
   }
 

@@ -10,7 +10,12 @@ final class ToolPopups: NSObject, NSWindowDelegate {
   private let manager: ToolManager
   private var panels: [String: PopupPanel] = [:]
 
-  init(manager: ToolManager) { self.manager = manager }
+  init(manager: ToolManager) {
+    self.manager = manager
+    super.init()
+    // Switching a tool off closes its window too.
+    manager.onToolDeactivated = { [weak self] id in self?.panels[id]?.close() }
+  }
 
   func open(_ id: String) {
     if let existing = panels[id] {
@@ -22,7 +27,6 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     guard let tool = manager.active[id] else { return }
     if d.ownsWindow { return tool.openWindow() }
 
-    tool.menuVisibilityChanged(true)
     let pin = PinState()
     // Measure the content on its own (no window, so no title bar inset), then freeze the size.
     let hostView = NSHostingView(
@@ -60,14 +64,43 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     panel.observePin()
 
     panel.setContentSize(size)
-    if let v = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-      let n = CGFloat(panels.count)
-      panel.setFrameTopLeftPoint(
-        NSPoint(x: v.maxX - panel.frame.width - 24 - 30 * n, y: v.maxY - 16 - 30 * n))
-    }
+    panel.setAccessibilityLabel(LauncherLayout.catalog.first { $0.id == id }?.title ?? id)
+    place(panel, id: id)
     panels[id] = panel
+    manager.setPopupOpen(id, true)
     // Not activating Kitbag keeps you in the current Space, even a full-screen one.
     panel.makeKeyAndOrderFront(nil)
+  }
+
+  private static func originKey(_ id: String) -> String { "kitbag.popup.origin.\(id)" }
+
+  /// Back where the person left it last time; otherwise top right of the screen the pointer is on.
+  private func place(_ panel: PopupPanel, id: String) {
+    if let saved = UserDefaults.standard.string(forKey: Self.originKey(id)) {
+      let origin = NSPointFromString(saved)
+      let frame = NSRect(origin: origin, size: panel.frame.size)
+      if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame.insetBy(dx: 20, dy: 20)) }) {
+        panel.setFrameOrigin(origin)
+        return
+      }
+    }
+    let mouse = NSEvent.mouseLocation
+    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+      ?? NSScreen.main ?? NSScreen.screens.first
+    if let v = screen?.visibleFrame {
+      // Each window already open on this screen moves the next one down and left a little.
+      let n = CGFloat(panels.values.filter { $0.screen == screen }.count)
+      panel.setFrameTopLeftPoint(
+        NSPoint(
+          x: max(v.minX + 8, v.maxX - panel.frame.width - 24 - 30 * n),
+          y: max(v.minY + panel.frame.height, v.maxY - 16 - 30 * n)))
+    }
+  }
+
+  func windowDidMove(_ notification: Notification) {
+    guard let panel = notification.object as? PopupPanel, let id = panel.toolID, panels[id] === panel
+    else { return }
+    UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: Self.originKey(id))
   }
 
   private static func width(_ id: String) -> CGFloat {
@@ -86,7 +119,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     guard let panel = notification.object as? PopupPanel, let id = panel.toolID else { return }
     panels[id] = nil
     panel.contentView = nil  // lets the tool see its view go away (Mirror switches the camera off)
-    manager.active[id]?.menuVisibilityChanged(false)
+    manager.setPopupOpen(id, false)
   }
 }
 
@@ -132,6 +165,7 @@ private struct PopupChrome: View {
         }
         .buttonStyle(.plain)
         .help(pin.pinned ? "Pinned on top. Click to unpin" : "Pin on top")
+        .accessibilityLabel(pin.pinned ? "Pinned on top. Unpin" : "Pin on top")
         }
       }
       .padding(.horizontal, 12)
@@ -147,6 +181,7 @@ private struct PopupChrome: View {
       Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 0.5).offset(y: 30)
     }
     .background { GlassTint().ignoresSafeArea() }  // follows Settings ▸ Surface translucency
+    .overlay(alignment: .bottom) { ToastOverlay() }
     .ignoresSafeArea(.container, edges: .top)  // header sits in the title bar row
   }
 }
@@ -156,6 +191,9 @@ final class PopupPanel: NSPanel {
   var pin: PinState?
 
   override var canBecomeKey: Bool { true }
+
+  /// Esc closes a pop-up window like any other panel.
+  override func cancelOperation(_ sender: Any?) { close() }
 
   /// Always above full-screen apps; pinning only decides whether it closes when you click elsewhere.
   @MainActor func observePin() { level = .floating }

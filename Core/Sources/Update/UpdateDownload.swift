@@ -2,8 +2,10 @@ import Foundation
 
 /// Downloads one file, reports progress, and refuses to follow a redirect to anywhere but GitHub.
 final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+  private let lock = NSLock()
   private var continuation: CheckedContinuation<URL, Error>?
   private var session: URLSession?
+  private var cancelled = false
   private let destination: URL
   private let progress: @Sendable (Double) -> Void
   private let maxBytes: Int64
@@ -22,23 +24,48 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     let job = UpdateDownload(destination: destination, maxBytes: maxBytes, progress: progress)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { cont in
-        job.continuation = cont
         let session = URLSession(configuration: .ephemeral, delegate: job, delegateQueue: nil)
-        job.session = session
+        guard job.begin(cont, session) else {
+          session.invalidateAndCancel()
+          cont.resume(throwing: CancellationError())
+          return
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
         NetworkMonitor.note("Update download", url.absoluteString)
         request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")  // a generic name; nothing about you
         session.downloadTask(with: request).resume()
       }
-    } onCancel: { job.session?.invalidateAndCancel() }
+    } onCancel: { job.cancel() }
+  }
+
+  /// Stores the continuation and session unless the download was cancelled first.
+  private func begin(_ c: CheckedContinuation<URL, Error>, _ s: URLSession) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if cancelled { return false }
+    continuation = c
+    session = s
+    return true
+  }
+
+  private func cancel() {
+    lock.lock()
+    cancelled = true
+    let s = session
+    lock.unlock()
+    s?.invalidateAndCancel()
   }
 
   private func finish(_ result: Result<URL, Error>) {
-    guard let c = continuation else { return }
+    lock.lock()
+    let c = continuation
+    let s = session
     continuation = nil
-    session?.finishTasksAndInvalidate()
     session = nil
+    lock.unlock()
+    guard let c else { return }
+    s?.finishTasksAndInvalidate()
     c.resume(with: result)
   }
 
@@ -76,6 +103,11 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    if let error { finish(.failure(UpdateError.network(error.localizedDescription))) }
+    if let error {
+      lock.lock()
+      let wasCancelled = cancelled
+      lock.unlock()
+      finish(.failure(wasCancelled ? CancellationError() : UpdateError.network(error.localizedDescription)))
+    }
   }
 }

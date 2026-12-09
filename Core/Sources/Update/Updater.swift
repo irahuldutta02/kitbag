@@ -42,6 +42,7 @@ public final class Updater: ObservableObject {
   private var staged: (app: URL, release: UpdateRelease, dir: URL)?
   private var timer: Timer?
   private var task: Task<Void, Never>?
+  private var downloadingRelease: UpdateRelease?
   private let requirement: String?
 
   private enum Keys {
@@ -52,7 +53,7 @@ public final class Updater: ObservableObject {
 
   public init(
     bundle: Bundle = .main, defaults: UserDefaults = .standard,
-    fetch: @escaping (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
+    fetch: @escaping (URLRequest) async throws -> (Data, URLResponse) = Updater.trustedFetch,
     now: @escaping () -> Date = Date.init,
     workRoot: URL? = nil, requirement: String?? = nil,
     currentVersion: AppVersion? = nil, repo: String? = nil, appURL: URL? = nil
@@ -119,8 +120,11 @@ public final class Updater: ObservableObject {
   /// Checks now, and then about once a day while Kitbag is running (if automatic checks are on).
   public func start() {
     guard timer == nil else { return }
-    let t = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.checkIfDue() }
+    let t = Timer(timeInterval: 3600, repeats: true) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self else { return timer.invalidate() }
+        self.checkIfDue()
+      }
     }
     t.tolerance = 300
     RunLoop.main.add(t, forMode: .common)
@@ -195,6 +199,13 @@ public final class Updater: ObservableObject {
 
   public func update() { task = Task { await download() } }
 
+  /// Stops a download in progress and goes back to "update available".
+  public func cancelDownload() {
+    guard case .downloading = state else { return }
+    task?.cancel()
+    if let release = downloadingRelease { state = .available(release) }
+  }
+
   public func download() async {
     guard case .available(let release) = state else { return }
     failedWhileUpdating = false
@@ -208,9 +219,11 @@ public final class Updater: ObservableObject {
       try? FileManager.default.removeItem(at: dir)
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       state = .downloading(0)
+      downloadingRelease = release
       let dmg = try await UpdateDownload.fetch(release.dmgURL, to: dir.appendingPathComponent(UpdateTrust.safeName(release.dmgName))) {
         [weak self] p in Task { @MainActor in self?.setProgress(p) }
       }
+      try Task.checkCancellation()
       state = .preparing(release)
 
       let expected = try await expectedChecksum(for: release)
@@ -218,12 +231,17 @@ public final class Updater: ObservableObject {
       guard actual == expected else { throw UpdateError.checksumMismatch }
 
       let app = try await UpdateInstaller.stage(
-        dmg: dmg, workDir: dir, bundleID: bundleID, currentVersion: currentVersion, requirement: requirement)
+        dmg: dmg, workDir: dir, bundleID: bundleID, currentVersion: currentVersion,
+        requirement: hasStableSignature ? requirement : nil)
       try? FileManager.default.removeItem(at: dmg)  // the app is out; the disk image isn't needed
       staged = (app, release, dir)
       state = .ready(release)
     } catch {
       try? FileManager.default.removeItem(at: dir)
+      if error is CancellationError || Task.isCancelled {
+        state = .available(release)
+        return
+      }
       failedWhileUpdating = true
       state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
@@ -243,7 +261,16 @@ public final class Updater: ObservableObject {
     NetworkMonitor.note("Update checksum", url.absoluteString)
     request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")
     let data: Data
-    do { data = try await fetch(request).0 } catch { throw UpdateError.network(error.localizedDescription) }
+    do {
+      let (body, response) = try await fetch(request)
+      if let http = response as? HTTPURLResponse {
+        guard http.statusCode == 200 else { throw UpdateError.network("GitHub answered \(http.statusCode).") }
+        if let final = http.url, !UpdateTrust.isTrusted(final) { throw UpdateError.untrustedURL(final.host ?? "unknown") }
+      }
+      data = body
+    } catch let error as UpdateError {
+      throw error
+    } catch { throw UpdateError.network(error.localizedDescription) }
     guard let hash = Checksum.parse(String(decoding: data.prefix(4096), as: UTF8.self)) else { throw UpdateError.checksumMissing }
     return hash
   }
@@ -266,11 +293,29 @@ public final class Updater: ObservableObject {
 
   public func openReleasePage() {
     switch state {
-    case .available(let r), .preparing(let r), .ready(let r): NSWorkspace.shared.open(r.pageURL)
+    case .available(let r), .preparing(let r), .ready(let r):
+      if UpdateTrust.isTrusted(r.pageURL) { NSWorkspace.shared.open(r.pageURL) }
     default: break
     }
   }
 
   /// Back to a neutral state after an error.
   public func dismissError() { if case .failed = state { state = .idle } }
+
+  /// The default network call: follows redirects only to GitHub's own hosts.
+  public static func trustedFetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    let session = URLSession(configuration: .ephemeral, delegate: TrustedRedirects(), delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    return try await session.data(for: request)
+  }
+}
+
+/// Refuses any redirect that leaves GitHub's hosts (or drops https).
+private final class TrustedRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    if let u = request.url, UpdateTrust.isTrusted(u) { completionHandler(request) } else { completionHandler(nil) }
+  }
 }

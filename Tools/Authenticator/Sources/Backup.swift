@@ -71,6 +71,8 @@ struct RestoreSummary: Equatable {
   var invalid = 0
   /// False if the file wasn't a backup at all.
   var recognized = true
+  /// Set when accounts couldn't be saved (locked, or a Keychain error), as opposed to already being here.
+  var failure: String?
 }
 
 enum Backup {

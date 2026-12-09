@@ -17,10 +17,14 @@ final class EntryForm: ObservableObject {
   @Published var algorithm = OTPAlgorithm.sha1
   @Published var kind = OTPKind.totp {
     didSet {
-      guard kind != oldValue, kind == .steam else { return }
-      digits = 5  // Steam Guard codes are always five characters, from a 30-second SHA-1 code
-      period = 30
-      algorithm = .sha1
+      guard kind != oldValue else { return }
+      if kind == .steam {
+        digits = 5  // Steam Guard codes are always five characters, from a 30-second SHA-1 code
+        period = 30
+        algorithm = .sha1
+      } else if oldValue == .steam {
+        digits = 6  // 5 isn't a choice for ordinary codes
+      }
     }
   }
   @Published var showSecret = false
@@ -65,6 +69,9 @@ final class EntryForm: ObservableObject {
     return e
   }
 
+  /// Digits the picker offers, plus whatever an imported account uses.
+  var digitChoices: [Int] { kind == .steam ? [5] : Array(Set([6, 7, 8, digits])).sorted() }
+
   /// Seconds the picker offers, plus whatever an imported account uses.
   var periods: [Int] { Array(Set([15, 30, 45, 60, 90, period])).sorted() }
 
@@ -72,7 +79,7 @@ final class EntryForm: ObservableObject {
     guard canSave else { return }
     let e = makeEntry()
     if editing {
-      if model.update(e) { EntryEditor.close() } else { message = model.storageError }
+      if model.update(e) { EntryEditor.close() } else { message = model.storageError ?? "This account no longer exists." }
       return
     }
     switch model.add(e) {
@@ -156,6 +163,7 @@ enum EntryEditor {
       window
       ?? {
         let w = FloatingWindow(size: NSSize(width: 460, height: 640), style: [.titled, .closable])
+        w.releasesContentOnClose = true
         w.center()
         window = w
         return w
@@ -217,15 +225,17 @@ struct EntryFormView: View {
         }
         Section {
           Picker("Digits", selection: $form.digits) {
-            ForEach(form.kind == .steam ? [5] : [6, 7, 8], id: \.self) { Text("\($0)").tag($0) }
+            ForEach(form.digitChoices, id: \.self) { Text("\($0)").tag($0) }
           }
           Picker("Time interval", selection: $form.period) {
             ForEach(form.periods, id: \.self) { Text("\($0) seconds").tag($0) }
           }
+          .disabled(form.kind == .steam)
           Picker("Algorithm", selection: $form.algorithm) {
             ForEach(OTPAlgorithm.allCases) { Text($0.rawValue).tag($0) }
           }
           .pickerStyle(.segmented)
+          .disabled(form.kind == .steam)
           Picker("Type", selection: $form.kind) {
             ForEach(OTPKind.allCases) { Text($0.rawValue).tag($0) }
           }

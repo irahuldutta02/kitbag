@@ -47,6 +47,9 @@ final class LocalSetup: ObservableObject {
   @Published private(set) var whisperModelReady = false
   @Published private(set) var whisperBusy: String?
   @Published private(set) var whisperProgress: Double?
+  /// Identifies the running download; progress reports from a finished one are ignored.
+  private var whisperToken = UUID()
+  private var ollamaToken = UUID()
   @Published private(set) var ollamaPath: String?
   @Published private(set) var localReady = false
   @Published private(set) var ollamaBusy: String?
@@ -139,13 +142,16 @@ final class LocalSetup: ObservableObject {
     error = nil
     whisperBusy = String(localized: "Downloading…")
     whisperProgress = 0
+    let token = UUID()
+    whisperToken = token
     try? FileManager.default.createDirectory(at: Self.whisperDir, withIntermediateDirectories: true)
     let dest = Self.whisperModelURL(id)
     Task { [weak self] in
       guard let self else { return }
       let failure = await Self.download(url, to: dest) { p in
-        Task { @MainActor in self.whisperProgress = p }
+        Task { @MainActor in if self.whisperToken == token { self.whisperProgress = p } }
       }
+      whisperToken = UUID()  // a progress report still in flight must not bring the busy state back
       whisperBusy = nil
       whisperProgress = nil
       if let failure { error = failure }
@@ -272,9 +278,12 @@ final class LocalSetup: ObservableObject {
     let tag = settings.localModel
     error = nil
     ollamaBusy = String(localized: "Starting…")
+    let token = UUID()
+    ollamaToken = token
     Task { [weak self] in
       guard let self else { return }
       guard await ensureServer() else {
+        ollamaToken = UUID()
         ollamaBusy = nil
         error = String(localized: "Couldn't start Ollama.")
         return
@@ -283,8 +292,9 @@ final class LocalSetup: ObservableObject {
         let last = chunk.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
           .components(separatedBy: CharacterSet(charactersIn: "\r\n")).map { $0.trimmingCharacters(in: .whitespaces) }
           .last { !$0.isEmpty }
-        if let last { self?.ollamaBusy = last }
+        if let last, self?.ollamaToken == token { self?.ollamaBusy = last }
       }
+      ollamaToken = UUID()  // output still queued for the main actor must not bring the busy state back
       ollamaBusy = nil
       if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "pull failed" }
       refresh()

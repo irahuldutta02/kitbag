@@ -18,11 +18,17 @@ struct AuthenticatorSettingsView: View {
 
     Section("Accounts") {
       HStack {
-        Text(model.entries.count == 1 ? "1 account" : "\(model.entries.count) accounts")
-        Spacer()
-        Button("Add…") { model.addManually() }.controlSize(.small)
-        Button("Scan Screen") { model.scanScreen() }.controlSize(.small)
-        Button("Use Camera") { model.scanCamera() }.controlSize(.small)
+        if model.locked {
+          Text("Locked")
+          Spacer()
+          Button("Unlock…") { model.unlock(interactive: true) }.controlSize(.small)
+        } else {
+          Text(model.entries.count == 1 ? "1 account" : "\(model.entries.count) accounts")
+          Spacer()
+        }
+        Button("Add…") { model.addManually() }.controlSize(.small).disabled(model.locked)
+        Button("Scan Screen") { model.scanScreen() }.controlSize(.small).disabled(model.locked)
+        Button("Use Camera") { model.scanCamera() }.controlSize(.small).disabled(model.locked)
         Button("Delete…") { AccountDeleter.show(model: model) }
           .controlSize(.small)
           .disabled(model.entries.isEmpty)
@@ -56,6 +62,7 @@ struct AuthenticatorSettingsView: View {
     } header: {
       Text("Import")
     }
+    .disabled(model.locked)
 
     Section {
       LabeledContent("Screen recording") {
@@ -77,6 +84,7 @@ struct AuthenticatorSettingsView: View {
     } header: {
       Text("Permissions")
     }
+    .onAppear { model.unlock(interactive: false) }  // silent; stays locked if macOS would ask for a password
 
   }
 }

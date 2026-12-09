@@ -55,12 +55,18 @@ struct BlipSettingsView: View {
   @ObservedObject var model: BlipModel
 
   var body: some View {
-    HStack(spacing: 8) {
-      Button { AppMenuIcon.openSystemSettings() } label: { Image(systemName: "arrow.up.forward.square") }
-        .buttonStyle(.borderless)
-        .help("Open System Settings ▸ Menu Bar, where macOS allows or blocks menu bar icons")
-      Toggle("Show Blip's own menu bar icon", isOn: Binding(
-        get: { model.iconVisible }, set: { model.iconVisible = $0 }))
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        Button { AppMenuIcon.openSystemSettings() } label: { Image(systemName: "arrow.up.forward.square") }
+          .buttonStyle(.borderless)
+          .help("Open System Settings ▸ Menu Bar, where macOS allows or blocks menu bar icons")
+        Toggle("Show Blip's own menu bar icon", isOn: Binding(
+          get: { model.iconVisible }, set: { model.iconVisible = $0 }))
+          .disabled(model.busy)  // Blip is restarting: wait for it
+      }
+      if let notice = model.notice {
+        Text(notice).font(.caption).foregroundStyle(.secondary)
+      }
     }
   }
 }

@@ -1,6 +1,8 @@
+import AppKit
 import SwiftUI
 
-/// A short message shown at the bottom of the Settings window: a success or a failure.
+/// A short message shown at the bottom of a Kitbag surface (Settings window, menu pop-up, tool
+/// pop-ups): a success or a failure. It waits while the pointer is over it and is read aloud.
 @MainActor
 public final class Toast: ObservableObject {
   public static let shared = Toast()
@@ -9,17 +11,33 @@ public final class Toast: ObservableObject {
   private var generation = 0
 
   public func show(_ text: String, error: Bool = false) {
-    generation += 1
-    let mine = generation
     message = text
     isError = error
+    schedule()
+    NSAccessibility.post(
+      element: NSApp as Any, notification: .announcementRequested,
+      userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+  }
+
+  public func hide() {
+    generation += 1
+    message = nil
+  }
+
+  /// While the pointer is over the toast it stays; when it leaves, the countdown starts again.
+  public func hold(_ on: Bool) {
+    if on { generation += 1 } else if message != nil { schedule() }
+  }
+
+  private func schedule() {
+    generation += 1
+    let mine = generation
+    let seconds: UInt64 = isError ? 10 : 4
     Task {
-      try? await Task.sleep(nanoseconds: error ? 6_000_000_000 : 3_500_000_000)
+      try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
       if mine == generation { message = nil }
     }
   }
-
-  public func hide() { message = nil }
 }
 
 public struct ToastOverlay: View {
@@ -46,6 +64,7 @@ public struct ToastOverlay: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .capsuleHoverHighlight()
+        .accessibilityLabel("Dismiss")
       }
       .padding(.leading, 14)
       .padding(.trailing, 10)
@@ -53,6 +72,9 @@ public struct ToastOverlay: View {
       .glass(Capsule())
       .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
       .padding(.bottom, 20)
+      .padding(.horizontal, 12)
+      .onHover { toast.hold($0) }
+      .accessibilityElement(children: .combine)
     }
   }
 }

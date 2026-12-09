@@ -76,9 +76,15 @@ struct SnippetsView: View {
     }
     SearchFieldBar("Search snippets", text: $editor.query, plainPlaceholder: "Search snippets")
     if filtered.isEmpty {
-      VStack(spacing: 6) {
+      VStack(spacing: 8) {
         Text(store.snippets.isEmpty ? "No snippets yet" : "No matches")
           .font(.callout.weight(.semibold))
+        if store.snippets.isEmpty {
+          Text("Type a short keyword anywhere and it expands into your saved text.")
+            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          Button("Create your first snippet") { editor.open(nil) }
+            .buttonStyle(.borderedProminent)
+        }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .card()
@@ -131,22 +137,36 @@ struct SnippetsView: View {
     let isNew = !store.snippets.contains { $0.id == editor.editing?.id }
     VStack(alignment: .leading, spacing: 5) {
       Text("Name").font(.caption.weight(.semibold))
-      TextField("Email", text: $editor.name)
+      TextField("e.g. Email signature", text: $editor.name)
         .textFieldStyle(.roundedBorder)
+        .accessibilityLabel("Name")
       Text("Keyword").font(.caption.weight(.semibold)).padding(.top, 4)
       TextField(":name", text: $editor.keyword)
         .textFieldStyle(.roundedBorder)
+        .accessibilityLabel("Keyword")
         .font(.system(size: 13, design: .monospaced))
       Text("Text").font(.caption.weight(.semibold)).padding(.top, 4)
       TextEditor(text: $editor.text)
+        .accessibilityLabel("Text")
         .font(.system(size: 13))
         .scrollContentBackground(.hidden)
         .padding(6)
         .background(
           Color.primary.opacity(0.06),
           in: RoundedRectangle(cornerRadius: KitbagUI.innerRadius, style: .continuous))
-      Text(verbatim: "{date}  {time}  {datetime format=\"dd/MM/yyyy HH:mm\"}  {clipboard}  {cursor}")
-        .font(.caption).foregroundStyle(.secondary)
+      Menu("Insert variable") {
+        ForEach(
+          [
+            ("Date", "{date}"), ("Time", "{time}"),
+            ("Date and time", "{datetime format=\"dd/MM/yyyy HH:mm\"}"),
+            ("Clipboard", "{clipboard}"), ("Cursor position", "{cursor}"),
+          ], id: \.1
+        ) { item in
+          Button(item.0) { editor.text += item.1 }
+        }
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
       if let error = editor.error {
         Text(error).font(.caption).foregroundStyle(KitbagUI.danger)
       }
@@ -157,7 +177,10 @@ struct SnippetsView: View {
       }
       Spacer()
       Button("Cancel") { editor.editing = nil }
-      Button("Save") { editor.save(to: store) }.buttonStyle(.borderedProminent)
+        .keyboardShortcut(.cancelAction)
+      Button("Save") { editor.save(to: store) }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.return, modifiers: .command)
     }
   }
 

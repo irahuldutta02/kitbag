@@ -47,6 +47,7 @@ struct AuthenticatorView: View {
             .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
+        .disabled(model.locked && !ui.adding)
         .help(ui.adding ? "Close" : "Add an account")
         .accessibilityLabel(ui.adding ? "Close" : "Add an account")
       }
@@ -86,7 +87,7 @@ struct AuthenticatorView: View {
         .padding(.vertical, 20)
       } else {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-          ScrollView {
+          MeasuredScroll(maxHeight: 360) {
             LazyVStack(spacing: 6) {
               ForEach(list) { entry in
                 EntryRow(
@@ -108,8 +109,6 @@ struct AuthenticatorView: View {
               }
             }
           }
-          .contentMargins(.trailing, 12, for: .scrollContent)  // keeps rows clear of the scroll bar
-          .frame(height: min(CGFloat(list.count) * 92 + (ui.expanded == nil ? 0 : 72), 360))
         }
       }
 
@@ -118,7 +117,7 @@ struct AuthenticatorView: View {
         HStack {
           Text(model.entries.count == 1 ? "1 account" : "\(model.entries.count) accounts")
           Spacer()
-          Text("Click any card to copy")
+          Text(ui.query.isEmpty ? "Click any card to copy" : "Return copies the first match")
           if let s = model.shortcut { KeycapBadge(s.display) }
         }
         .font(.caption)
@@ -460,7 +459,7 @@ private struct Avatar: View {
   var body: some View {
     let hue =
       Double(name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 360 }) / 360
-    Text(String(name.first.map { Character($0.uppercased()) } ?? "?"))
+    Text(name.first.map { String($0.uppercased().prefix(1)) } ?? "?")
       .font(.system(size: 14, weight: .bold, design: .rounded))
       .foregroundStyle(.white)
       .frame(width: 32, height: 32)

@@ -13,8 +13,12 @@ enum PopupContent {
 final class ResultPopup {
   private var panels: [NSPanel] = []
 
+  /// Older cards beyond this many are closed so repeated picks don't pile up.
+  private static let maxCards = 3
+
   func show(_ content: PopupContent, copy: @escaping (String) -> Void) {
-    var panel: NSPanel?
+    while panels.count >= Self.maxCards, let oldest = panels.first { close(oldest) }
+    weak var panel: NSPanel?
     let host = NSHostingView(
       rootView: ResultPopupView(
         content: content, copy: copy,
@@ -41,7 +45,8 @@ final class ResultPopup {
 
     let mouse = NSEvent.mouseLocation
     let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-    var origin = NSPoint(x: mouse.x + 16, y: mouse.y - size.height - 16)
+    let cascade = CGFloat(panels.count) * 22  // each open card sits a little lower and to the right
+    var origin = NSPoint(x: mouse.x + 16 + cascade, y: mouse.y - size.height - 16 - cascade)
     if let v = screen?.visibleFrame {
       origin.x = min(max(origin.x, v.minX + 8), v.maxX - size.width - 8)
       origin.y = min(max(origin.y, v.minY + 8), v.maxY - size.height - 8)

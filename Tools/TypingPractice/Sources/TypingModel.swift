@@ -65,7 +65,10 @@ final class TypingModel: ObservableObject {
       startClock()
     }
     test.type(character)
-    if test.finished { finish(after: elapsed) }
+    if test.finished {
+      // The clock only ticks every 0.2 s: measure the time itself, not the last tick.
+      finish(after: startDate.map { Date().timeIntervalSince($0) } ?? elapsed)
+    }
   }
 
   func deleteBackward() {

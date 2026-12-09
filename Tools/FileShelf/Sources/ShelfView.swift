@@ -98,8 +98,21 @@ struct ShelfView: View {
                 model.addFromPicker()
               }
 
+              if !model.missing.isEmpty {
+                compactAction("questionmark.folder", label: "Remove missing", help: "Take items whose files are gone off the shelf") {
+                  removeMissing()
+                }
+              }
+
               Button(role: .destructive) {
-                model.clear()
+                let n = model.items.count
+                if Shell.confirm(
+                  String(localized: "Remove all \(n) items from the shelf?"),
+                  String(localized: "Your original files aren't touched; they are only taken off the shelf."),
+                  action: String(localized: "Remove All"))
+                {
+                  model.clear()
+                }
               } label: {
                 Image(systemName: "trash")
                   .font(.system(size: 11.5, weight: .medium))
@@ -201,6 +214,11 @@ struct ShelfView: View {
     return model.missing.isEmpty
       ? n : n + " · " + String(localized: "\(model.missing.count) missing")
   }
+
+  /// Drops items whose files no longer exist.
+  private func removeMissing() {
+    for id in Array(model.missing) { model.remove(id) }
+  }
 }
 
 /// Two-option segmented switch with smooth sliding active indicator.
@@ -226,7 +244,7 @@ private struct ModeSwitch: View {
       )
     )
     .accessibilityElement(children: .contain)
-    .accessibilityLabel("When dropped in a folder")
+    .accessibilityLabel("Drag behaviour: copy or move files when dropped in a folder")
   }
 
   private func option(_ value: TransferMode, _ title: LocalizedStringKey, _ symbol: String)
@@ -584,6 +602,11 @@ private struct ConvertRow: View {
       }
       .disabled(nothingToDo)
       .opacity(nothingToDo ? 0.45 : 1)
+      if nothingToDo {
+        Text("Turn on Compress or Remove hidden metadata to continue.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
     }
   }
 
@@ -745,6 +768,26 @@ private struct ItemList: View {
           .padding(.horizontal, 6)
           .padding(.vertical, 4)
           .hoverHighlight(cornerRadius: 6)
+          .contentShape(Rectangle())
+          .onDrag {
+            if let url = model.url(for: item.id) {
+              return NSItemProvider(object: url as NSURL)
+            }
+            return NSItemProvider()
+          }
+          .help("Drag this file out of the shelf")
+          .contextMenu {
+            if let url = model.url(for: item.id), !missing {
+              Button("Open") { NSWorkspace.shared.open(url) }
+              Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+              Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.path, forType: .string)
+              }
+              Divider()
+            }
+            Button("Remove from Shelf") { model.remove(item.id) }
+          }
         }
       }
     }

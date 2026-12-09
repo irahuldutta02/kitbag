@@ -20,6 +20,7 @@ enum AccountDeleter {
       window
       ?? {
         let w = FloatingWindow(size: NSSize(width: 420, height: 560), style: [.titled, .closable])
+        w.releasesContentOnClose = true
         w.center()
         window = w
         return w

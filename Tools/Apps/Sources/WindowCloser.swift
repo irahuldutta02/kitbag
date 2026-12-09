@@ -10,6 +10,7 @@ enum WindowCloser {
   @discardableResult
   static func closeMainWindows(of pid: pid_t) -> Int {
     let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)  // a busy or starting app must not hold this up
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
       let windows = value as? [AXUIElement]

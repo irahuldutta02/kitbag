@@ -34,6 +34,10 @@ private final class StreamSession: @unchecked Sendable {
   private var connection: NWConnection?
   private let onFinish: @Sendable () -> Void
   private var finished = false
+  /// True while `pumpNextChunk` is inside a blocking read on `readHandle`; closing the handle then
+  /// would race the read, so the reader closes it itself.
+  private var reading = false
+  private var closeRequested = false
   /// Byte-range mode (Safari): `rangeStart` is the first byte asked for. The body is sent raw with a
   /// huge fake Content-Length instead of chunked, and the leading `rangeStart` bytes are skipped.
   var rangeStart: Int?
@@ -71,6 +75,16 @@ private final class StreamSession: @unchecked Sendable {
       try? pipe.fileHandleForWriting.close()
     } catch {
       cancel()
+      return
+    }
+
+    // cancel() may have run between storing the process and launching it, when there was nothing to kill yet.
+    lock.lock()
+    let cancelledWhileLaunching = cancelled
+    lock.unlock()
+    if cancelledWhileLaunching {
+      kill(proc.processIdentifier, SIGKILL)
+      closeReadHandleIfIdle(pipe.fileHandleForReading)
       return
     }
 
@@ -145,11 +159,18 @@ private final class StreamSession: @unchecked Sendable {
       cancel()
       return
     }
+    reading = true
     lock.unlock()
 
     let chunk: Data
     do {
-      guard let data = try handle.read(upToCount: 65_536), !data.isEmpty else {
+      let read: Data?
+      do { read = try handle.read(upToCount: 65_536) } catch {
+        endRead(handle)
+        throw error
+      }
+      endRead(handle)
+      guard let data = read, !data.isEmpty else {
         // EOF from ffmpeg — send final zero-length chunk with isComplete so client sees clean EOF
         conn.send(
           content: rangeStart == nil ? Data("0\r\n\r\n".utf8) : nil,
@@ -209,14 +230,33 @@ private final class StreamSession: @unchecked Sendable {
     process = nil
     readHandle = nil
     connection = nil
+    if reading { closeRequested = true }
+    let busy = reading
     lock.unlock()
 
     if let proc, proc.isRunning {
-      kill(proc.processIdentifier, SIGKILL)
+      kill(proc.processIdentifier, SIGKILL)  // closes ffmpeg's end of the pipe, so a blocked read sees EOF
     }
-    try? handle?.close()
+    if !busy { try? handle?.close() }  // otherwise the reader closes it when its read returns
     conn?.cancel()
     finish()
+  }
+
+  /// Marks the blocking read as over and closes the handle if a cancel asked for that meanwhile.
+  private func endRead(_ handle: FileHandle) {
+    lock.lock()
+    reading = false
+    let close = closeRequested
+    closeRequested = false
+    lock.unlock()
+    if close { try? handle.close() }
+  }
+
+  private func closeReadHandleIfIdle(_ handle: FileHandle) {
+    lock.lock()
+    let busy = reading
+    lock.unlock()
+    if !busy { try? handle.close() }
   }
 
   private func finish() {
@@ -266,6 +306,16 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
   private let engine: VideoMediaEngine
   private weak var delegate: LocalVideoServerDelegate?
+  /// A random value for this launch. The page gets it as an HttpOnly cookie when it is first loaded and
+  /// every other request must send it back, so other web pages and other local programs can't drive the server.
+  private let authToken: String = {
+    var bytes = [UInt8](repeating: 0, count: 24)
+    if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+      bytes = (0..<bytes.count).map { _ in UInt8.random(in: 0...255) }
+    }
+    return bytes.map { String(format: "%02x", $0) }.joined()
+  }()
+  private static let tokenCookie = "kitbag_player"
 
   public init(engine: VideoMediaEngine, delegate: LocalVideoServerDelegate) {
     self.engine = engine
@@ -293,6 +343,8 @@ public final class LocalHTTPServer: @unchecked Sendable {
     params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
 
     let newListener = try NWListener(using: params)
+    // Register the listener right away, so stop() during start-up can cancel it.
+    register(newListener)
 
     let actualPort: UInt16 = try await withCheckedThrowingContinuation { cont in
       final class OnceFlag: @unchecked Sendable {
@@ -312,14 +364,24 @@ public final class LocalHTTPServer: @unchecked Sendable {
         switch state {
         case .ready:
           let p = newListener.port?.rawValue ?? port
-          self?.stateLock.lock()
-          self?.listener = newListener
-          self?.boundPort = p
-          self?.isStopped = false
-          self?.startedAt = Date()
-          self?.stateLock.unlock()
-          self?.startPruneTimer()
-          self?.notifyStats()
+          guard let self else {
+            newListener.cancel()
+            if once.claim() { cont.resume(throwing: CancellationError()) }
+            return
+          }
+          self.stateLock.lock()
+          // stop() (or a newer start()) may have run while this one was starting up.
+          guard !self.isStopped, self.listener === newListener else {
+            self.stateLock.unlock()
+            newListener.cancel()
+            if once.claim() { cont.resume(throwing: CancellationError()) }
+            return
+          }
+          self.boundPort = p
+          self.startedAt = Date()
+          self.stateLock.unlock()
+          self.startPruneTimer()
+          self.notifyStats()
           if once.claim() {
             cont.resume(returning: p)
           }
@@ -346,6 +408,13 @@ public final class LocalHTTPServer: @unchecked Sendable {
     }
 
     return actualPort
+  }
+
+  private func register(_ newListener: NWListener) {
+    stateLock.lock()
+    listener = newListener
+    isStopped = false
+    stateLock.unlock()
   }
 
   public func stop() {
@@ -538,6 +607,32 @@ public final class LocalHTTPServer: @unchecked Sendable {
     }
   }
 
+  // MARK: - Request checks
+
+  /// Only the player page itself may talk to the server. Rejects other Host names (DNS rebinding),
+  /// requests that other web sites start (Origin / Sec-Fetch-Site), and anything without the launch token.
+  private func isAllowed(_ req: HTTPRequest, path: String) -> Bool {
+    let port = currentPort
+    let hosts: Set<String> = ["127.0.0.1:\(port)", "localhost:\(port)"]
+    guard let host = req.headers["host"]?.lowercased(), hosts.contains(host) else { return false }
+    if let origin = req.headers["origin"]?.lowercased(),
+      !(origin == "http://127.0.0.1:\(port)" || origin == "http://localhost:\(port)")
+    {
+      return false
+    }
+    if let site = req.headers["sec-fetch-site"]?.lowercased(), site != "same-origin", site != "none" {
+      return false
+    }
+    // The page itself (which hands out the token) and its icon are the only things open without it.
+    if path == "/" || path == "/assets/favicon.svg" { return true }
+    guard let cookies = req.headers["cookie"] else { return false }
+    for part in cookies.split(separator: ";") {
+      let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+      if pair.count == 2, pair[0] == Self.tokenCookie, pair[1] == authToken { return true }
+    }
+    return false
+  }
+
   // MARK: - Routing
 
   private func route(_ req: HTTPRequest, on conn: NWConnection) {
@@ -551,12 +646,18 @@ public final class LocalHTTPServer: @unchecked Sendable {
       query[item.name] = item.value ?? ""
     }
 
+    guard isAllowed(req, path: path) else {
+      sendJSON(conn, status: 403, body: ["error": "Forbidden"])
+      return
+    }
+
     switch path {
     case "/":
       let html = PlayerWebUI.html
       sendResponse(
         conn, status: 200, contentType: "text/html; charset=utf-8",
-        cacheControl: "no-cache", body: Data(html.utf8))
+        cacheControl: "no-cache", body: Data(html.utf8),
+        extraHeaders: ["Set-Cookie: \(Self.tokenCookie)=\(authToken); Path=/; HttpOnly; SameSite=Strict"])
 
     case "/assets/favicon.svg":
       sendResponse(
@@ -590,7 +691,11 @@ public final class LocalHTTPServer: @unchecked Sendable {
         let position: Double
         let duration: Double
       }
-      if let payload = try? JSONDecoder().decode(ProgressPayload.self, from: req.body) {
+      if let payload = try? JSONDecoder().decode(ProgressPayload.self, from: req.body),
+        payload.position.isFinite, payload.duration.isFinite,
+        (0...VideoMediaEngine.maxSeconds).contains(payload.position),
+        (0...VideoMediaEngine.maxSeconds).contains(payload.duration)
+      {
         delegate?.serverRecordProgress(
           path: payload.path, position: payload.position, duration: payload.duration)
         sendJSON(conn, status: 200, body: ["ok": true])
@@ -641,6 +746,10 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     case "/api/probe":
       let file = VideoMediaEngine.expandPath(query["file"])
+      guard VideoMediaEngine.isVideoPath(file) else {
+        sendJSON(conn, status: 400, body: ["error": "Not a video file"])
+        return
+      }
       let customFFmpeg = delegate?.serverConfigSnapshot().customFFmpegPath ?? ""
       DispatchQueue.global(qos: .userInitiated).async {
         do {
@@ -683,7 +792,10 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     case "/api/keyframe":
       let file = query["file"] ?? ""
-      let t = Double(query["t"] ?? "0") ?? 0
+      guard let t = VideoMediaEngine.parseSeconds(query["t"]) else {
+        sendJSON(conn, status: 400, body: ["error": "Invalid time"])
+        return
+      }
       let customFFmpeg = delegate?.serverConfigSnapshot().customFFmpegPath ?? ""
       DispatchQueue.global(qos: .userInitiated).async {
         let kt = self.engine.keyframeTime(file: file, time: t, customFFmpegPath: customFFmpeg)
@@ -692,7 +804,10 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     case "/api/frame":
       let file = query["file"] ?? ""
-      let t = Double(query["t"] ?? "0") ?? 0
+      guard let t = VideoMediaEngine.parseSeconds(query["t"]) else {
+        sendJSON(conn, status: 400, body: ["error": "Invalid time"])
+        return
+      }
       let customFFmpeg = delegate?.serverConfigSnapshot().customFFmpegPath ?? ""
       DispatchQueue.global(qos: .userInitiated).async {
         if let jpeg = self.engine.frameJPEG(file: file, time: t, customFFmpegPath: customFFmpeg) {
@@ -718,6 +833,14 @@ public final class LocalHTTPServer: @unchecked Sendable {
       let file = query["file"].flatMap { $0.isEmpty ? nil : VideoMediaEngine.expandPath($0) }
       let ext = query["ext"].flatMap { $0.isEmpty ? nil : VideoMediaEngine.expandPath($0) }
       let sid = query["sid"].flatMap(Int.init)
+      if let file, !VideoMediaEngine.isVideoPath(file) {
+        sendJSON(conn, status: 400, body: ["error": "Not a video file"])
+        return
+      }
+      if let ext, !VideoMediaEngine.isSubtitlePath(ext) {
+        sendJSON(conn, status: 400, body: ["error": "Not a subtitle file"])
+        return
+      }
       let customFFmpeg = delegate?.serverConfigSnapshot().customFFmpegPath ?? ""
       DispatchQueue.global(qos: .userInitiated).async {
         do {
@@ -776,7 +899,10 @@ public final class LocalHTTPServer: @unchecked Sendable {
     }
 
     let aid = max(1, Int(query["aid"] ?? "1") ?? 1)
-    let t = max(0, Double(query["t"] ?? "0") ?? 0)
+    guard let t = VideoMediaEngine.parseSeconds(query["t"]) else {
+      sendJSON(conn, status: 400, body: ["error": "Invalid time"])
+      return
+    }
     let quality = VideoQuality(rawValue: query["q"] ?? "orig") ?? .orig
     let cfg = delegate?.serverConfigSnapshot()
     let customFFmpeg = cfg?.customFFmpegPath ?? ""
@@ -841,6 +967,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
     case 204: return "No Content"
     case 416: return "Range Not Satisfiable"
     case 400: return "Bad Request"
+    case 403: return "Forbidden"
     case 404: return "Not Found"
     case 413: return "Payload Too Large"
     case 422: return "Unprocessable Entity"
@@ -850,25 +977,28 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
   private func sendEmpty(_ conn: NWConnection, status: Int) {
     let header = "HTTP/1.1 \(status) \(statusText(status))\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    // Mark the message complete before closing, so the TCP stack flushes it instead of resetting the connection.
     conn.send(
-      content: Data(header.utf8),
+      content: Data(header.utf8), contentContext: .finalMessage, isComplete: true,
       completion: .contentProcessed { _ in conn.cancel() })
   }
 
   private func sendResponse(
     _ conn: NWConnection, status: Int, contentType: String, cacheControl: String = "no-store",
-    body: Data
+    body: Data, extraHeaders: [String] = []
   ) {
     let header =
       "HTTP/1.1 \(status) \(statusText(status))\r\n"
       + "Content-Type: \(contentType)\r\n"
       + "Cache-Control: \(cacheControl)\r\n"
+      + "X-Content-Type-Options: nosniff\r\n"
+      + extraHeaders.map { $0 + "\r\n" }.joined()
       + "Content-Length: \(body.count)\r\n"
       + "Connection: close\r\n\r\n"
     var packet = Data(header.utf8)
     packet.append(body)
     conn.send(
-      content: packet,
+      content: packet, contentContext: .finalMessage, isComplete: true,
       completion: .contentProcessed { _ in conn.cancel() })
   }
 

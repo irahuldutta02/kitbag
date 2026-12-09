@@ -21,6 +21,12 @@ final class ClipboardModel: ObservableObject {
       save()
     }
   }
+  /// What was just removed and can still be brought back, for a few seconds ("Deleted 1 item").
+  @Published private(set) var undoMessage: String?
+  /// True for a few seconds after a copy from a password manager (or similar) was left out.
+  @Published private(set) var skippedPrivate = false
+  private var undoItems: [ClipItem] = []
+  private var undoToken = 0
   /// False if another app already owns the shortcut.
   @Published private(set) var shortcutWorks = true
   /// The key combination that opens the pop-up anywhere.
@@ -109,8 +115,9 @@ final class ClipboardModel: ObservableObject {
   func stop() {
     timer?.invalidate()
     timer = nil
+    finalizeUndo()
     hotKey.unregister()
-    popup.close()
+    popup.teardown()
     guide.close()
     flush()
   }
@@ -120,7 +127,17 @@ final class ClipboardModel: ObservableObject {
     let change = pasteboard.changeCount
     guard change != lastChange else { return }
     lastChange = change
-    guard !paused, let capture = ClipPasteboard.read(pasteboard) else { return }
+    guard !paused else { return }
+    guard let capture = ClipPasteboard.read(pasteboard) else {
+      if (pasteboard.types ?? []).contains(where: { ClipPasteboard.skipTypes.contains($0.rawValue) }) {
+        skippedPrivate = true
+        Task { [weak self] in
+          try? await Task.sleep(nanoseconds: 6_000_000_000)
+          self?.skippedPrivate = false
+        }
+      }
+      return
+    }
     add(capture, app: NSWorkspace.shared.frontmostApplication?.localizedName)
   }
 
@@ -150,9 +167,47 @@ final class ClipboardModel: ObservableObject {
     save()
   }
 
-  func delete(_ id: UUID) {
+  /// `undoable` keeps the item's data for a few seconds so `undoRemoval()` can bring it back.
+  func delete(_ id: UUID, undoable: Bool = false) {
     guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-    removePayload(items.remove(at: i))
+    let item = items.remove(at: i)
+    save()
+    if undoable {
+      stage([item], String(localized: "Deleted 1 item"))
+    } else {
+      removePayload(item)
+    }
+  }
+
+  private func stage(_ removed: [ClipItem], _ message: String) {
+    finalizeUndo()
+    guard !removed.isEmpty else { return }
+    undoItems = removed
+    undoMessage = message
+    undoToken += 1
+    let mine = undoToken
+    Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 8_000_000_000)
+      if let self, mine == self.undoToken { self.finalizeUndo() }
+    }
+  }
+
+  /// Makes a pending removal final.
+  private func finalizeUndo() {
+    undoItems.forEach(removePayload)
+    undoItems = []
+    undoMessage = nil
+    undoToken += 1
+  }
+
+  func undoRemoval() {
+    let back = undoItems.filter { r in !items.contains { $0.hash == r.hash } }
+    undoItems = []
+    undoMessage = nil
+    undoToken += 1
+    items += back
+    sort()
+    trim()
     save()
   }
 
@@ -165,10 +220,15 @@ final class ClipboardModel: ObservableObject {
   }
 
   /// Clears the history. `keepPinned: false` removes everything.
-  func clear(keepPinned: Bool) {
-    for item in items where !(keepPinned && item.pinned) { removePayload(item) }
+  func clear(keepPinned: Bool, undoable: Bool = false) {
+    let removed = items.filter { !(keepPinned && $0.pinned) }
     items = keepPinned ? items.filter(\.pinned) : []
     save()
+    if undoable {
+      stage(removed, removed.count == 1 ? String(localized: "Cleared 1 item") : String(localized: "Cleared \(removed.count) items"))
+    } else {
+      removed.forEach(removePayload)
+    }
   }
 
   func filtered(_ query: String) -> [ClipItem] {

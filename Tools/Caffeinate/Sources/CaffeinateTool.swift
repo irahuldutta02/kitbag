@@ -38,7 +38,9 @@ private struct CaffeinateDetail: View {
   @ObservedObject var model: CaffeinateModel
 
   var body: some View {
-    if let end = model.endDate {
+    if !model.running {
+      EmptyView()
+    } else if let end = model.endDate {
       TimelineView(.periodic(from: .now, by: 1)) { context in
         Text("Awake · \(CaffeinateModel.remaining(end.timeIntervalSince(context.date))) left")
       }

@@ -6,11 +6,50 @@ import SwiftUI
 struct WelcomePage: View {
   @ObservedObject var nav: SettingsNav
   @ObservedObject private var center = PermissionCenter.shared
+  @ObservedObject private var menu = MenuShortcut.shared
 
   var body: some View {
     hero
+    gettingStarted
     permissions
-    BackupSettingsSections()
+    Section {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Back up your settings").font(.callout.weight(.medium))
+          Text("Protect your tools' settings and data, and move them to another Mac.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button("Set Up Backups…") { nav.page = "general" }.controlSize(.small)
+      }
+    }
+  }
+
+  // MARK: Getting started
+
+  private var gettingStarted: some View {
+    Section {
+      step("1.circle.fill", "Pick your tools", "Switch on the ones you want in the sidebar.")
+      step(
+        "2.circle.fill", "Find the menu bar icon",
+        "Click the Kitbag icon at the top of your screen. On a crowded menu bar, use the shortcut below.")
+      step(
+        "3.circle.fill", "Try the shortcut",
+        menu.shortcut.map { String(localized: "Press \($0.display) from anywhere to open Kitbag.") }
+          ?? String(localized: "The open-menu shortcut is off. Turn it on under General."))
+    } header: {
+      Text("Getting started")
+    }
+  }
+
+  private func step(_ symbol: String, _ title: LocalizedStringKey, _ detail: String) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: symbol).font(.title3).foregroundStyle(Color.accentColor)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.callout.weight(.medium))
+        Text(detail).font(.caption).foregroundStyle(.secondary)
+      }
+    }
   }
 
   // MARK: Hero

@@ -172,7 +172,14 @@ extension Converter {
     session.outputFileType = type
     let done = DispatchSemaphore(value: 0)
     session.exportAsynchronously { done.signal() }
-    done.wait()
+    // Waits in short turns so a cancelled conversion stops the export instead of letting it run on.
+    while done.wait(timeout: .now() + 0.2) == .timedOut {
+      if Task.isCancelled { session.cancelExport() }
+    }
+    if Task.isCancelled {
+      try? FileManager.default.removeItem(at: out)
+      throw CancellationError()
+    }
     guard session.status == .completed else {
       try? FileManager.default.removeItem(at: out)
       throw ConvertError.writeFailed(session.error?.localizedDescription ?? String(localized: "export failed"))

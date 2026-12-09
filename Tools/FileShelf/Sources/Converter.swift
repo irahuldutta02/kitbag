@@ -216,6 +216,7 @@ enum Converter {
     let doc = PDFDocument()
     var skipped: [String] = []
     for url in urls {
+      try Task.checkCancellation()
       do {
         switch kind(of: url) {
         case .image: try appendImage(url, to: doc)
@@ -225,8 +226,11 @@ enum Converter {
           for i in 0..<src.pageCount { if let p = src.page(at: i)?.copy() as? PDFPage { doc.insert(p, at: doc.pageCount) } }
         default: continue
         }
+      } catch is CancellationError {
+        throw CancellationError()
       } catch { skipped.append(url.lastPathComponent) }
     }
+    try Task.checkCancellation()
     guard doc.pageCount > 0 else { throw ConvertError.empty }
     return (try write(doc, base: mergedName(urls), into: dir), skipped)
   }
@@ -350,11 +354,20 @@ enum Converter {
     let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
     let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
     let h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-    let options: [CFString: Any] = [
+    var options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,  // apply EXIF orientation
-      kCGImageSourceThumbnailMaxPixelSize: min(max(w, h, 1), maxSide ?? Int.max),
     ]
+    let longest = max(w, h)
+    if longest > 0 {
+      options[kCGImageSourceThumbnailMaxPixelSize] = min(longest, maxSide ?? Int.max)
+    } else if let maxSide {
+      options[kCGImageSourceThumbnailMaxPixelSize] = maxSide
+    } else {
+      // No size to go by: take the picture as it is rather than shrink it to one pixel.
+      if let full = CGImageSourceCreateImageAtIndex(src, 0, nil) { return full }
+      throw ConvertError.unreadable
+    }
     guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
       throw ConvertError.unreadable
     }
@@ -387,7 +400,21 @@ enum Converter {
   ) throws {
     // PNG is lossless, so it only gets smaller by using fewer colors.
     if format == .png, let level = compress {
-      do { return try PNGQuantizer.write(image, colors: level.colors, to: url) } catch {}
+      if metadata.isEmpty {
+        do { return try PNGQuantizer.write(image, colors: level.colors, to: url) } catch {}
+      } else {
+        // The palette picture goes through ImageIO so the camera, date and place info is kept.
+        let scratch = url.deletingLastPathComponent().appendingPathComponent(".kitbag-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        if (try? PNGQuantizer.write(image, colors: level.colors, to: scratch)) != nil,
+          let src = CGImageSourceCreateWithURL(scratch as CFURL, nil),
+          let dest = CGImageDestinationCreateWithURL(url as CFURL, format.type.identifier as CFString, 1, nil)
+        {
+          CGImageDestinationAddImageFromSource(dest, src, 0, metadata as CFDictionary)
+          if CGImageDestinationFinalize(dest) { return }
+          try? FileManager.default.removeItem(at: url)
+        }
+      }
     }
     guard let dest = CGImageDestinationCreateWithURL(url as CFURL, format.type.identifier as CFString, 1, nil) else {
       throw ConvertError.writeFailed(String(localized: "format not supported"))

@@ -30,6 +30,20 @@ struct CalculatorView: View {
       .frame(height: 72)
       .card(padding: 0)
       .contextMenu { Button("Copy") { model.copyResult() } }
+      .overlay(alignment: .topLeading) {
+        HStack(spacing: 2) {
+          Button { model.copyResult() } label: { Image(systemName: "doc.on.doc") }
+            .help("Copy the result")
+            .accessibilityLabel("Copy result")
+          Button { model.backspace() } label: { Image(systemName: "delete.left") }
+            .help("Delete the last character")
+            .accessibilityLabel("Backspace")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .padding(8)
+      }
 
       VStack(spacing: 6) {
         ForEach(rows.indices, id: \.self) { r in
@@ -41,7 +55,14 @@ struct CalculatorView: View {
 
       // Always three rows tall, so the window doesn't grow after the first calculation.
       VStack(alignment: .leading, spacing: 3) {
-        SectionEyebrow("History")
+        HStack {
+          SectionEyebrow("History")
+          Spacer()
+          if !model.history.isEmpty {
+            Button("Clear") { model.clearHistory() }
+              .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+          }
+        }
         ForEach(0..<3, id: \.self) { i in
           if i < model.history.count {
             let h = model.history[i]
@@ -72,7 +93,22 @@ struct CalculatorView: View {
     .focused($focused)
     .focusEffectDisabled()
     .onAppear { focused = true }
-    .onKeyPress(phases: .down) { press in handle(press) }
+    .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }  // holding Delete keeps deleting
+  }
+
+  private static func spoken(_ label: String, _ action: String) -> String {
+    switch label {
+    case "÷": return String(localized: "Divide")
+    case "×": return String(localized: "Multiply")
+    case "−": return String(localized: "Subtract")
+    case "+": return String(localized: "Add")
+    case "=": return String(localized: "Equals")
+    case "C", "AC": return String(localized: "Clear")
+    case ".": return String(localized: "Decimal point")
+    case "%": return String(localized: "Percent")
+    case "±", "+/−": return String(localized: "Change sign")
+    default: return label
+    }
   }
 
   private func key(_ label: String, _ action: String) -> some View {
@@ -90,6 +126,7 @@ struct CalculatorView: View {
       }
     } label: {
       Text(label)
+        .accessibilityLabel(Self.spoken(label, action))
         .font(.system(size: 17, weight: .medium, design: .rounded))
         .frame(maxWidth: .infinity, minHeight: 38)
         .foregroundStyle(isEq ? Color.white : (isOp ? Color.accentColor : Color.primary))
@@ -102,9 +139,13 @@ struct CalculatorView: View {
   }
 
   private func handle(_ press: KeyPress) -> KeyPress.Result {
+    // The Mac's Delete key sends U+007F, which isn't KeyEquivalent.delete (U+0008).
+    if press.key == .delete || press.characters == "\u{7F}" || press.characters == "\u{08}" {
+      model.backspace()
+      return .handled
+    }
     switch press.key {
     case .return: model.equals(); return .handled
-    case .delete: model.backspace(); return .handled
     case .escape: model.clear(); return .handled
     default: break
     }

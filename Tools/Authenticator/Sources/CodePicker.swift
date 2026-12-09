@@ -74,6 +74,12 @@ final class CodePicker {
     p?.contentView = nil
   }
 
+  /// Closes the pop-up and the permission guide (its timer must not outlive the tool).
+  func stop() {
+    close()
+    guide.close()
+  }
+
   private func unlock() {
     close()
     model.unlock(interactive: true)  // macOS may ask for your password

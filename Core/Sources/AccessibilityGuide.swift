@@ -21,10 +21,12 @@ public final class AccessibilityGuide {
       if let url = URL(string: link), NSWorkspace.shared.open(url) { break }
     }
     showPanel()
-    let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+    let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] timer in
       MainActor.assumeIsolated {
+        // Dropped without close(): stop polling instead of firing onGranted forever.
+        guard let self else { return timer.invalidate() }
         guard AXIsProcessTrusted() else { return }
-        self?.close()
+        self.close()
         onGranted()
       }
     }

@@ -30,7 +30,7 @@ public struct UpdatesSection: View {
       VStack(alignment: .leading, spacing: 4) {
         if !updater.hasStableSignature {
           Text(
-            "This copy of Kitbag isn't signed with a stable certificate, so macOS may ask you to re-allow Accessibility, Screen Recording, and Keychain access after an update. Run scripts/setup-signing.sh once to avoid that."
+            "This copy of Kitbag isn't signed with a stable certificate, so after an update macOS may ask you to allow Accessibility, Screen Recording and Keychain access again. Nothing is lost; just allow it when asked."
           )
         }
       }
@@ -66,7 +66,10 @@ public struct UpdatesSection: View {
           } else {
             Button("Download…") { updater.openReleasePage() }.buttonStyle(.borderedProminent)
           }
-          Button("Skip This Version") { updater.skip() }
+          Button("Skip This Version") {
+            updater.skip()
+            Toast.shared.show(String(localized: "Skipped. You can still update any time with Check for Updates."))
+          }
           Button("View on GitHub") { updater.openReleasePage() }
         }
         if let b = updater.installBlocker {
@@ -79,6 +82,7 @@ public struct UpdatesSection: View {
           Text("Downloading update…").font(.callout)
           Spacer()
           Text("\(Int(p * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          Button("Cancel") { updater.cancelDownload() }.controlSize(.small)
         }
         ProgressView(value: p)
       }
@@ -119,17 +123,20 @@ public struct UpdatesSection: View {
     let text = r.notes.trimmingCharacters(in: .whitespacesAndNewlines)
     if !text.isEmpty {
       DisclosureGroup("What's new") {
-        let clipped = text.count > 1500 ? String(text.prefix(1500)) + "…" : text
-        Text(
-          (try? AttributedString(
-            markdown: clipped,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-          )) ?? AttributedString(clipped)
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
+        let clipped = text.count > 4000 ? String(text.prefix(4000)) + "…" : text
+        ScrollView {
+          Text(
+            (try? AttributedString(
+              markdown: clipped,
+              options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            )) ?? AttributedString(clipped)
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .textSelection(.enabled)
+        }
+        .frame(maxHeight: 180)
       }
     }
   }
@@ -145,7 +152,7 @@ public struct UpdateBanner: View {
       switch updater.state {
       case .available(let r):
         row("arrow.down.circle.fill", "Kitbag \(r.versionText) available", detail: nil) {
-          Button("Update") {
+          Button(updater.installBlocker == nil ? "Update" : "Download…") {
             updater.installBlocker == nil ? updater.update() : updater.openReleasePage()
           }
         }
@@ -155,6 +162,7 @@ public struct UpdateBanner: View {
             Text("Downloading update…").font(.callout.weight(.medium))
             Spacer()
             Text("\(Int(p * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Button("Cancel") { updater.cancelDownload() }.controlSize(.mini)
           }
           ProgressView(value: p)
         }

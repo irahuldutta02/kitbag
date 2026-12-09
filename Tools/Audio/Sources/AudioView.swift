@@ -74,10 +74,11 @@ private struct DeviceSection: View {
         Spacer()
         if let multiSwitch {
           HStack(spacing: 5) {
-            Text("Multi-Output").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+            Text("Multi-Output").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+              .help("Play through several speakers or headphones at once")
             Toggle("Multiple outputs", isOn: multiSwitch)
               .toggleStyle(.switch)
-              .controlSize(.mini)
+              .controlSize(.small)
               .labelsHidden()
           }
         }
@@ -102,6 +103,7 @@ private struct DeviceSection: View {
             Text(d.name)
               .font(.callout.weight(isOn ? .medium : .regular))
               .lineLimit(1)
+              .help(d.name)
 
             Spacer(minLength: 4)
 

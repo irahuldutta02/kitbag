@@ -28,7 +28,7 @@ struct PortManagerView: View {
         }
         .padding(.vertical, 1)
       }
-      .scrollIndicators(.hidden)
+      .scrollIndicators(.automatic)
       .frame(height: 330)  // fixed, so the window never changes size as ports come and go
 
       newGroupBar
@@ -47,7 +47,7 @@ struct PortManagerView: View {
 
   private func groupCard(_ g: PortGroup) -> some View {
     let running = model.runningPIDs(in: g).count
-    let live = g.ports.sorted().filter { !model.listeners(on: $0).isEmpty }
+    let live = g.ports.sorted().filter { port in model.listeners(on: port).contains(where: model.matches) }
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 6) {
         Image(systemName: "folder.fill").font(.system(size: 11)).foregroundStyle(.teal)
@@ -96,7 +96,7 @@ struct PortManagerView: View {
       // and comes back by itself if something starts on it again.
       ForEach(Array(live.enumerated()), id: \.element) { i, port in
         if i > 0 { Divider().opacity(0.4) }
-        ForEach(model.listeners(on: port)) { row($0) }
+        ForEach(model.listeners(on: port).filter(model.matches)) { row($0) }
       }
     }
     .card(padding: 10)
@@ -146,36 +146,28 @@ struct PortManagerView: View {
       }
       Spacer(minLength: 4)
       Button {
-        model.kill(pids: [p.pid])
+        if Shell.confirm(
+          String(localized: "Stop \(model.displayName(for: p))?"),
+          String(localized: "Process \(String(p.pid)) on port \(String(p.port)) is asked to quit. Unsaved work in it can be lost."),
+          action: String(localized: "Stop"))
+        {
+          model.kill(pids: [p.pid])
+        }
       } label: {
-        Image(systemName: "xmark.circle.fill")
+        Image(systemName: "stop.circle.fill")
           .font(.system(size: 15))
           .foregroundStyle(KitbagUI.danger.opacity(0.85))
           .frame(width: 22, height: 22)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .help("Stop this process")
+      .accessibilityLabel("Stop \(model.displayName(for: p))")
       groupMenu(p.port)
     }
     .padding(.vertical, 5)
     .contentShape(Rectangle())
     .draggable(PortManagerModel.dragPayload(p.port)) { dragPreview(p.port) }
-  }
-
-  private func idleRow(_ port: Int) -> some View {
-    HStack(spacing: 10) {
-      Text(String(port))
-        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
-        .foregroundStyle(.secondary)
-        .frame(width: 52, height: 22)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-      Text(model.portNames[port] ?? "Free").font(.callout).foregroundStyle(model.portNames[port] == nil ? .tertiary : .secondary)
-      Spacer(minLength: 4)
-      groupMenu(port)
-    }
-    .padding(.vertical, 5)
-    .contentShape(Rectangle())
-    .draggable(PortManagerModel.dragPayload(port)) { dragPreview(port) }
   }
 
   private func dragPreview(_ port: Int) -> some View {

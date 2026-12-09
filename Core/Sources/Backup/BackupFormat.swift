@@ -68,7 +68,10 @@ public enum BackupFormat {
       key = try derive(password, salt: salt, iterations: iterations)
     } else {
       header += [Mode.device.rawValue]
-      key = try DeviceKey.get(create: true, interactive: interactive)!
+      guard let k = try DeviceKey.get(create: true, interactive: interactive) else {
+        throw BackupError.keychainLocked
+      }
+      key = k
     }
     let compressed = try (plain as NSData).compressed(using: .lzfse) as Data
     let box = try AES.GCM.seal(compressed, using: key, authenticating: Data(header))
@@ -141,8 +144,13 @@ enum BackupKeychain {
     var out: AnyObject?
     let status = SecItemCopyMatching(q as CFDictionary, &out)
     if status == errSecSuccess { return out as? Data }
-    if status == errSecInteractionNotAllowed || status == errSecAuthFailed { throw BackupError.keychainLocked }
-    return nil
+    // Only a genuinely missing item reads as "nothing there"; a denied or failed read must never be
+    // mistaken for it (the caller would create a new key and destroy the existing one).
+    if status == errSecItemNotFound { return nil }
+    if status == errSecInteractionNotAllowed || status == errSecAuthFailed || status == errSecUserCanceled {
+      throw BackupError.keychainLocked
+    }
+    throw BackupError.failed("Keychain error \(status).")
   }
 
   static func write(_ data: Data, service: String, account: String) throws {
@@ -177,6 +185,8 @@ enum DeviceKey {
       return SymmetricKey(data: data)
     }
     guard create else { return nil }
+    // Reaching here means the item is missing (a denied or failed read throws above) or is a
+    // damaged, wrong-sized item that is safe to replace.
     let key = SymmetricKey(size: .bits256)
     try BackupKeychain.write(key.withUnsafeBytes { Data($0) }, service: service, account: account)
     return key

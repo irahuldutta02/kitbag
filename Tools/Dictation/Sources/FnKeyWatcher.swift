@@ -12,6 +12,10 @@ import CoreGraphics
 final class FnKeyWatcher {
   var onDown: (() -> Void)?
   var onUp: (() -> Void)?
+  /// What the event tap's C callback gets: a weak reference, so a watcher that goes away while the
+  /// tap is still installed can't be touched after it is freed.
+  private final class TapBox { weak var watcher: FnKeyWatcher? }
+  private var tapBox: Unmanaged<TapBox>?
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
   private var global: Any?
@@ -26,14 +30,7 @@ final class FnKeyWatcher {
     stop()
     running = true
     installTap()
-    global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
-      let code = e.keyCode, down = e.modifierFlags.contains(.function)
-      Task { @MainActor in self?.handle(code, down) }
-    }
-    local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
-      self?.handle(e.keyCode, e.modifierFlags.contains(.function))
-      return e
-    }
+    syncMonitors()
     let wd = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.check() }
     }
@@ -51,15 +48,39 @@ final class FnKeyWatcher {
   func stop() {
     running = false
     removeTap()
-    if let global { NSEvent.removeMonitor(global) }
-    if let local { NSEvent.removeMonitor(local) }
-    global = nil
-    local = nil
+    removeMonitors()
     watchdog?.invalidate()
     watchdog = nil
     observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     observers = []
     isDown = false
+  }
+
+  // MARK: Fallback monitors
+
+  /// The event tap hears everything by itself. NSEvent monitors are only a fallback while the tap
+  /// can't be installed (no permission yet): with both, one key press would be reported twice.
+  private func syncMonitors() {
+    guard running else { return }
+    if tap != nil {
+      removeMonitors()
+    } else if global == nil {
+      global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+        let code = e.keyCode, down = e.modifierFlags.contains(.function)
+        MainActor.assumeIsolated { self?.handle(code, down) }
+      }
+      local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+        self?.handle(e.keyCode, e.modifierFlags.contains(.function))
+        return e
+      }
+    }
+  }
+
+  private func removeMonitors() {
+    if let global { NSEvent.removeMonitor(global) }
+    if let local { NSEvent.removeMonitor(local) }
+    global = nil
+    local = nil
   }
 
   // MARK: Event tap
@@ -68,24 +89,33 @@ final class FnKeyWatcher {
     guard tap == nil else { return }
     let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
     let callback: CGEventTapCallBack = { _, type, event, refcon in
-      guard let refcon else { return Unmanaged.passUnretained(event) }
-      let watcher = Unmanaged<FnKeyWatcher>.fromOpaque(refcon).takeUnretainedValue()
+      guard let refcon, let watcher = Unmanaged<TapBox>.fromOpaque(refcon).takeUnretainedValue().watcher else {
+        return Unmanaged.passUnretained(event)
+      }
+      // The tap sits on the main run loop, so this runs on the main thread, in order, right now.
       switch type {
       case .tapDisabledByTimeout, .tapDisabledByUserInput:
-        Task { @MainActor in watcher.reenable() }
+        MainActor.assumeIsolated { watcher.reenable() }
       case .flagsChanged:
         let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let down = event.flags.contains(.maskSecondaryFn)
-        Task { @MainActor in watcher.handle(code, down) }
+        MainActor.assumeIsolated { watcher.handle(code, down) }
       default: break
       }
       return Unmanaged.passUnretained(event)
     }
+    let box = TapBox()
+    box.watcher = self
+    let retained = Unmanaged.passRetained(box)
     guard
       let port = CGEvent.tapCreate(
         tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-        eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque())
-    else { return }  // no permission yet; the watchdog tries again
+        eventsOfInterest: mask, callback: callback, userInfo: retained.toOpaque())
+    else {  // no permission yet; the watchdog tries again
+      retained.release()
+      return
+    }
+    tapBox = retained
     tap = port
     source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -100,6 +130,8 @@ final class FnKeyWatcher {
     }
     source = nil
     tap = nil
+    tapBox?.release()  // after the tap is gone, so the callback can no longer run
+    tapBox = nil
   }
 
   private func reenable() {
@@ -110,6 +142,7 @@ final class FnKeyWatcher {
     guard running else { return }
     removeTap()
     installTap()
+    syncMonitors()
   }
 
   /// Runs every quarter second: revives a dead tap and releases a key that is stuck down.
@@ -120,7 +153,10 @@ final class FnKeyWatcher {
     } else {
       // Permission may have been granted since; trying is costly, so only every couple of seconds.
       ticks += 1
-      if ticks % 2 == 0 { installTap() }
+      if ticks % 2 == 0 {
+        installTap()
+        syncMonitors()
+      }
     }
     // A missed key-up would otherwise swallow the next press.
     if isDown, !CGEventSource.flagsState(.combinedSessionState).contains(.maskSecondaryFn) {

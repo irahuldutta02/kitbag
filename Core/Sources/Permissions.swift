@@ -75,6 +75,7 @@ public final class PermissionCenter: ObservableObject {
   private let askedKey = "kitbag.permissions.asked"
   private var asked: Set<String>
   private var timer: Timer?
+  private var watchers = 0
   private let guide = AccessibilityGuide()
 
   public init(defaults: UserDefaults = .standard) {
@@ -152,17 +153,24 @@ public final class PermissionCenter: ObservableObject {
 
   /// Keeps statuses current while a page that shows them is open (people grant access in System Settings).
   public func startWatching() {
+    watchers += 1
     refresh()
     guard timer == nil else { return }
-    let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.refresh() }
+    let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self else { return timer.invalidate() }
+        self.refresh()
+      }
     }
     t.tolerance = 0.5
     RunLoop.main.add(t, forMode: .common)
     timer = t
   }
 
+  /// Several pages can watch at once; the timer stops only when the last one goes away.
   public func stopWatching() {
+    watchers = max(0, watchers - 1)
+    guard watchers == 0 else { return }
     timer?.invalidate()
     timer = nil
   }

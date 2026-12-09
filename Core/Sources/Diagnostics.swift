@@ -48,11 +48,12 @@ public final class Diagnostics: ObservableObject {
     startedAt = Date()
     stoppedAt = nil
     isRecording = true
-    DiagnosticsRecorder.active.set(true)
     recorder.onSample = { [weak self] sample in
       DispatchQueue.main.async { self?.append(sample) }
     }
+    // The recorder must be registered before events are allowed in.
     currentLogPath = recorder.start(header: contextProvider?() ?? [])?.path
+    DiagnosticsRecorder.active.set(true)
     NetworkMonitor.shared.start()
     refreshSize()
   }
@@ -62,9 +63,9 @@ public final class Diagnostics: ObservableObject {
     isRecording = false
     stoppedAt = Date()
     DiagnosticsRecorder.active.set(false)
-    recorder.onSample = nil
     NetworkMonitor.shared.stop()
     recorder.stop()
+    recorder.onSample = nil
     refreshSize()
   }
 
@@ -155,10 +156,23 @@ final class DiagnosticsFlag: @unchecked Sendable {
 
 /// Does the actual sampling and writing, off the main thread.
 final class DiagnosticsRecorder: @unchecked Sendable {
-  nonisolated(unsafe) static var shared: DiagnosticsRecorder?
+  private nonisolated(unsafe) static var _shared: DiagnosticsRecorder?
+  private static let sharedLock = NSLock()
+  static var shared: DiagnosticsRecorder? {
+    get { sharedLock.lock(); defer { sharedLock.unlock() }; return _shared }
+    set { sharedLock.lock(); _shared = newValue; sharedLock.unlock() }
+  }
   static let active = DiagnosticsFlag()
+  /// The main thread's Mach port, captured when recording starts on the main thread.
+  private nonisolated(unsafe) static var mainThreadPort: mach_port_t = 0
 
-  var onSample: ((DiagnosticsSample) -> Void)?
+  private let stateLock = NSLock()
+  private var _onSample: ((DiagnosticsSample) -> Void)?
+  var onSample: ((DiagnosticsSample) -> Void)? {
+    get { stateLock.lock(); defer { stateLock.unlock() }; return _onSample }
+    set { stateLock.lock(); _onSample = newValue; stateLock.unlock() }
+  }
+  private var observers: [(NotificationCenter, NSObjectProtocol)] = []
   private let queue = DispatchQueue(label: "kitbag.diagnostics", qos: .utility)
   private var timer: DispatchSourceTimer?
   private var heartbeat: DispatchSourceTimer?
@@ -196,6 +210,7 @@ final class DiagnosticsRecorder: @unchecked Sendable {
 
   func start(header: [String]) -> URL? {
     Self.shared = self
+    if pthread_main_np() != 0 { Self.mainThreadPort = pthread_mach_thread_np(pthread_self()) }
     let dir = Diagnostics.folder
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     pruneOldFiles(in: dir)
@@ -236,18 +251,25 @@ final class DiagnosticsRecorder: @unchecked Sendable {
     hb.resume()
     heartbeat = hb
 
-    NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
-      self?.event("app", "became active")
-    }
-    NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { [weak self] _ in
-      self?.event("app", "resigned active")
-    }
-    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
-      self?.event("system", "going to sleep")
-    }
-    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
-      self?.event("system", "woke from sleep")
-    }
+    let nc = NotificationCenter.default
+    let ws = NSWorkspace.shared.notificationCenter
+    let tokens: [(NotificationCenter, NSObjectProtocol)] = [
+      (nc, nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.event("app", "became active")
+      }),
+      (nc, nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.event("app", "resigned active")
+      }),
+      (ws, ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.event("system", "going to sleep")
+      }),
+      (ws, ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.event("system", "woke from sleep")
+      }),
+    ]
+    stateLock.lock()
+    observers = tokens
+    stateLock.unlock()
     return url
   }
 
@@ -259,8 +281,11 @@ final class DiagnosticsRecorder: @unchecked Sendable {
       heartbeat?.cancel(); heartbeat = nil
       try? handle?.close(); handle = nil
     }
-    NotificationCenter.default.removeObserver(self)
-    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    stateLock.lock()
+    let tokens = observers
+    observers = []
+    stateLock.unlock()
+    for (center, token) in tokens { center.removeObserver(token) }
   }
 
   private func pruneOldFiles(in dir: URL) {
@@ -350,7 +375,9 @@ final class DiagnosticsRecorder: @unchecked Sendable {
     guard let p = prev[pid], now > p.at else { return 0 }
     let wall = Double(ns(now - p.at))
     guard wall > 0 else { return 0 }
-    return Double(u.cpuNs &- p.cpuNs) / wall * 100
+    // A reused PID can report less CPU time than the process it replaced.
+    guard u.cpuNs >= p.cpuNs else { return 0 }
+    return Double(u.cpuNs - p.cpuNs) / wall * 100
   }
 
   private func mb(_ bytes: UInt64) -> String { String(format: "%.0fMB", Double(bytes) / 1_048_576) }
@@ -361,6 +388,8 @@ final class DiagnosticsRecorder: @unchecked Sendable {
     var count = mach_msg_type_number_t(0)
     guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return (0, []) }
     defer {
+      // task_threads hands back a send right per thread as well as the array itself.
+      for i in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[i]) }
       vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), vm_size_t(Int(count) * MemoryLayout<thread_t>.size))
     }
     var rows: [(String, Double)] = []
@@ -381,8 +410,8 @@ final class DiagnosticsRecorder: @unchecked Sendable {
         pthread_getname_np(pt, &buf, 64)
         let s = String(cString: buf)
         if !s.isEmpty { label = s }
-        if pthread_main_np() != 0 && pthread_equal(pt, pthread_self()) != 0 { label = "main" }
       }
+      if Self.mainThreadPort != 0 && list[i] == Self.mainThreadPort { label = "main" }
       rows.append((label, pct))
     }
     rows.sort { $0.1 > $1.1 }
@@ -472,8 +501,11 @@ final class DiagnosticsRecorder: @unchecked Sendable {
         p.standardOutput = FileHandle.nullDevice
       }
       p.standardError = FileHandle.nullDevice
-      try? p.run()
-      p.waitUntilExit()
+      defer { try? (p.standardOutput as? FileHandle)?.close() }
+      do {
+        try p.run()
+        p.waitUntilExit()
+      } catch {}
     }
   }
 }

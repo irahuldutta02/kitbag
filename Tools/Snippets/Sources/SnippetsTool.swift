@@ -15,6 +15,9 @@ public final class SnippetsTool: KitbagTool {
       id: "snippets", title: String(localized: "Snippets"),
       export: { _ in try SnippetStore.shared.json() },
       restore: { data in
+        if SnippetStore.shared.isDamaged {
+          throw BackupError.failed(String(localized: "Your saved snippets couldn't be read, so nothing was restored."))
+        }
         let added = SnippetStore.shared.merge(try Snippet.read(data), replacing: false).added
         return String(localized: "added \(added).")
       })

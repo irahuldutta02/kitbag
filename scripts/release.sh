@@ -112,7 +112,7 @@ fi
 log "Setting version $VERSION (build $((BUILD + 1)))"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $((BUILD + 1))" "$PLIST"
-undo_version() { git checkout -- "$PLIST" 2>/dev/null || true; }
+undo_version() { git checkout HEAD -- "$PLIST" 2>/dev/null || true; }
 trap 'undo_version; die "release failed; the version change was reverted"' ERR
 
 log "Building"

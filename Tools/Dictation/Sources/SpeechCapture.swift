@@ -30,6 +30,9 @@ final class SpeechCapture {
   private var committed: [String] = []
   private var current = ""
   private var finishWaiter: CheckedContinuation<Void, Never>?
+  private var waiterTimeout: Task<Void, Never>?
+  /// Changes whenever a recording starts or is cancelled, so a stop() that was still waiting can tell its recording is gone.
+  private var session = 0
 
   var onLevel: ((Float) -> Void)?
 
@@ -38,6 +41,7 @@ final class SpeechCapture {
     let r = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer()
     guard let r, r.isAvailable else { throw CaptureError.unavailable }
     recognizer = r
+    session += 1
     committed = []
     current = ""
     stopping = false
@@ -80,15 +84,19 @@ final class SpeechCapture {
     guard running else { return joined() }
     running = false
     stopping = true
+    let mine = session
     teardownAudio()
     box.end()
     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
       finishWaiter = cont
-      Task { @MainActor [weak self] in  // the recognizer can be slow to say it is done
+      waiterTimeout?.cancel()
+      waiterTimeout = Task { @MainActor [weak self] in  // the recognizer can be slow to say it is done
         try? await Task.sleep(nanoseconds: 2_500_000_000)
-        self?.resumeWaiter()
+        if !Task.isCancelled { self?.resumeWaiter() }
       }
     }
+    // Cancelled (and maybe restarted) while waiting: the new recording is not ours to tear down.
+    guard mine == session else { return "" }
     task?.cancel()
     task = nil
     box.set(nil)
@@ -96,6 +104,7 @@ final class SpeechCapture {
   }
 
   func cancel() {
+    session += 1
     running = false
     stopping = true
     teardownAudio()
@@ -137,6 +146,8 @@ final class SpeechCapture {
   }
 
   private func resumeWaiter() {
+    waiterTimeout?.cancel()
+    waiterTimeout = nil
     finishWaiter?.resume()
     finishWaiter = nil
   }
