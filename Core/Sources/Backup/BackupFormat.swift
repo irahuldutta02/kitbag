@@ -1,7 +1,6 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
-import LocalAuthentication
 import Security
 
 /// What can go wrong reading or writing a backup file.
@@ -118,77 +117,24 @@ public enum BackupFormat {
   }
 }
 
-/// Small Keychain helper for the backup key and the saved backup password.
-enum BackupKeychain {
-  /// Whether the item exists. Never asks for a password (it doesn't read the secret itself).
-  static func exists(service: String, account: String) -> Bool {
-    let q: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-      kSecAttrAccount as String: account, kSecReturnAttributes as String: true,
-    ]
-    return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
-  }
-
-  /// Reads the secret. With `interactive: false` it never shows a Keychain prompt; if one would be
-  /// needed it throws `keychainLocked` instead.
-  static func read(service: String, account: String, interactive: Bool = true) throws -> Data? {
-    var q: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-      kSecAttrAccount as String: account, kSecReturnData as String: true,
-    ]
-    if !interactive {
-      let ctx = LAContext()
-      ctx.interactionNotAllowed = true
-      q[kSecUseAuthenticationContext as String] = ctx
-    }
-    var out: AnyObject?
-    let status = SecItemCopyMatching(q as CFDictionary, &out)
-    if status == errSecSuccess { return out as? Data }
-    // Only a genuinely missing item reads as "nothing there"; a denied or failed read must never be
-    // mistaken for it (the caller would create a new key and destroy the existing one).
-    if status == errSecItemNotFound { return nil }
-    if status == errSecInteractionNotAllowed || status == errSecAuthFailed || status == errSecUserCanceled {
-      throw BackupError.keychainLocked
-    }
-    throw BackupError.failed("Keychain error \(status).")
-  }
-
-  static func write(_ data: Data, service: String, account: String) throws {
-    let base: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-    ]
-    SecItemDelete(base as CFDictionary)
-    var add = base
-    add[kSecValueData as String] = data
-    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    let status = SecItemAdd(add as CFDictionary, nil)
-    guard status == errSecSuccess else { throw BackupError.failed("Keychain error \(status).") }
-  }
-
-  static func delete(service: String, account: String) {
-    SecItemDelete(
-      [
-        kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ] as CFDictionary)
-  }
-}
-
 /// The random key behind backups made without a password. It never leaves this Mac's Keychain.
 enum DeviceKey {
-  static let service = "Kitbag Backup Key"
-  static let account = "device"
-
   static func get(create: Bool, interactive: Bool = true) throws -> SymmetricKey? {
-    if let data = try BackupKeychain.read(service: service, account: account, interactive: interactive), data.count == 32 {
-      return SymmetricKey(data: data)
+    let keychain = KitbagKeychain.shared
+    do {
+      if let data = try keychain.get(.backupDeviceKey, interactive: interactive), data.count == 32 {
+        return SymmetricKey(data: data)
+      }
+      guard create else { return nil }
+      // Reaching here means the key is missing (a denied or failed read throws above) or is
+      // damaged and wrong-sized, so it is safe to replace.
+      let key = SymmetricKey(size: .bits256)
+      try keychain.set(.backupDeviceKey, key.withUnsafeBytes { Data($0) }, interactive: interactive)
+      return key
+    } catch is KitbagKeychain.Locked {
+      throw BackupError.keychainLocked
+    } catch let e as KitbagKeychain.Failure {
+      throw BackupError.failed(e.localizedDescription)
     }
-    guard create else { return nil }
-    // Reaching here means the item is missing (a denied or failed read throws above) or is a
-    // damaged, wrong-sized item that is safe to replace.
-    let key = SymmetricKey(size: .bits256)
-    try BackupKeychain.write(key.withUnsafeBytes { Data($0) }, service: service, account: account)
-    return key
   }
 }

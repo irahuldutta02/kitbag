@@ -83,6 +83,7 @@ final class AuthenticatorModel: ObservableObject {
       if tidy != entries { commit(tidy) }
       refreshOrder()
     } catch is VaultLocked {
+      // Silent check that would have needed a prompt, or the prompt was cancelled: just stay locked.
       locked = true
     } catch {
       loaded = false
@@ -280,7 +281,8 @@ final class AuthenticatorModel: ObservableObject {
     guard loaded, let i = entries.firstIndex(where: { $0.id == id }) else { return }
     var next = entries
     next[i].copies += 1
-    guard let data = try? Backup.makeEncoder().encode(next), (try? storage.save(data)) != nil else { return }
+    // Never worth a password prompt: if macOS would ask, the count just isn't saved.
+    guard let data = try? Backup.makeEncoder().encode(next), (try? storage.save(data, interactive: false)) != nil else { return }
     entries = next
   }
 

@@ -1,6 +1,5 @@
 import Foundation
-import LocalAuthentication
-import Security
+import KitbagCore
 
 /// Where the accounts are kept. Production uses the Keychain; tests use a file.
 protocol VaultStorage {
@@ -8,10 +7,13 @@ protocol VaultStorage {
   /// `interactive: false` must never show a system password prompt: it throws `VaultLocked` instead.
   func load(interactive: Bool) throws -> Data?
   func save(_ data: Data) throws
+  /// `interactive: false` must never show a system password prompt either.
+  func save(_ data: Data, interactive: Bool) throws
 }
 
 extension VaultStorage {
   func load(interactive: Bool) throws -> Data? { try load() }
+  func save(_ data: Data, interactive: Bool) throws { try save(data) }
 }
 
 /// The Keychain item exists but macOS wants the user's password before handing it over
@@ -23,49 +25,31 @@ struct VaultError: LocalizedError {
   var errorDescription: String? { message }
 }
 
-/// All accounts live in one Keychain item, readable only on this Mac while it is unlocked.
+/// The accounts live in Kitbag's shared Keychain item (with the backup secrets), so macOS asks
+/// for the Mac password at most once per update for all of them.
 struct KeychainVault: VaultStorage {
-  var service = "com.irahuldutta.Kitbag.authenticator"
-  var account = "vault"
-
-  private var query: [String: Any] {
-    [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-  }
-
-  private func fail(_ status: OSStatus) -> VaultError {
-    let text = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
-    return VaultError(message: "Keychain: \(text)")
-  }
+  var keychain = KitbagKeychain.shared
 
   func load() throws -> Data? { try load(interactive: true) }
 
   func load(interactive: Bool) throws -> Data? {
-    var q = query
-    q[kSecReturnData as String] = true
-    q[kSecMatchLimit as String] = kSecMatchLimitOne
-    if !interactive {
-      let ctx = LAContext()
-      ctx.interactionNotAllowed = true
-      q[kSecUseAuthenticationContext as String] = ctx
-    }
-    var out: CFTypeRef?
-    let status = SecItemCopyMatching(q as CFDictionary, &out)
-    if status == errSecItemNotFound { return nil }
-    if !interactive, status == errSecInteractionNotAllowed || status == errSecAuthFailed { throw VaultLocked() }
-    guard status == errSecSuccess, let data = out as? Data else { throw fail(status) }
-    return data
+    try mapped { try keychain.get(.authenticatorVault, interactive: interactive) }
   }
 
-  func save(_ data: Data) throws {
-    var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-    if status == errSecItemNotFound {
-      var add = query
-      add[kSecValueData as String] = data
-      add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-      add[kSecAttrLabel as String] = "Kitbag Authenticator"
-      status = SecItemAdd(add as CFDictionary, nil)
+  func save(_ data: Data) throws { try save(data, interactive: true) }
+
+  func save(_ data: Data, interactive: Bool) throws {
+    try mapped { try keychain.set(.authenticatorVault, data, interactive: interactive) }
+  }
+
+  private func mapped<T>(_ body: () throws -> T) throws -> T {
+    do {
+      return try body()
+    } catch is KitbagKeychain.Locked {
+      throw VaultLocked()
+    } catch {
+      throw VaultError(message: error.localizedDescription)
     }
-    guard status == errSecSuccess else { throw fail(status) }
   }
 }
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds Kitbag in Release and packages release/preview-<version>.dmg.
+# Builds Kitbag in Release and packages release/kitbag-preview.dmg.
 # Env: SIGN_IDENTITY (default "-" = ad-hoc), NOTARIZE=1 + NOTARY_PROFILE (notarytool keychain profile),
-#      ARCHS (default "arm64 x86_64").
+#      ARCHS (default: this Mac's own architecture; scripts/release.sh builds "arm64 x86_64"),
+#      JOBS (parallel compile jobs, default: half the CPU cores so the Mac stays responsive).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +16,12 @@ if [[ -z "${SIGN_IDENTITY:-}" ]]; then
   if security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then SIGN_IDENTITY="$LOCAL_ID"; else SIGN_IDENTITY="-"; fi
 fi
 NOTARIZE="${NOTARIZE:-0}"
-ARCHS="${ARCHS:-arm64 x86_64}"
+# A universal build compiles everything twice, so local builds only target this Mac.
+ARCHS="${ARCHS:-$(uname -m)}"
+# Use about half the cores, at "utility" priority (macOS keeps interactive apps ahead of it):
+CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+JOBS="${JOBS:-$(( CORES / 2 > 1 ? CORES / 2 : 1 ))}"
+lowprio() { taskpolicy -c utility "$@"; }
 BUILD=build
 RELEASE=release
 
@@ -27,8 +33,8 @@ for tool in swift codesign hdiutil iconutil sips qlmanage /usr/libexec/PlistBudd
   command -v "$tool" >/dev/null || die "missing required tool: $tool"
 done
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST") || die "cannot read version from $PLIST"
-# Builds are named by the app version, e.g. preview-1.0.2.dmg (a rebuild of the same version replaces it)
-DMG="$RELEASE/preview-$VERSION.dmg"
+# Always the same name, so a new build replaces the last one.
+DMG="$RELEASE/kitbag-preview.dmg"
 if [[ "$NOTARIZE" == 1 ]]; then
   [[ "$SIGN_IDENTITY" != "-" && "$SIGN_IDENTITY" != "$LOCAL_ID" ]] || die "NOTARIZE=1 needs SIGN_IDENTITY (a Developer ID Application identity)"
   [[ -n "${NOTARY_PROFILE:-}" ]] || die "NOTARIZE=1 needs NOTARY_PROFILE (see 'xcrun notarytool store-credentials')"
@@ -38,12 +44,12 @@ log "Cleaning old output"
 rm -rf "$BUILD" "$DMG"
 mkdir -p "$BUILD" "$RELEASE"
 
-log "Building $APP $VERSION (Release, $ARCHS)"
+log "Building $APP $VERSION (Release, $ARCHS, $JOBS jobs)"
 ARCH_FLAGS=()
 for a in $ARCHS; do ARCH_FLAGS+=(--arch "$a"); done
 # Drop two harmless toolchain warnings (Command Line Tools lack some Xcode folders; x86_64 notice).
 quiet() { grep -v -E "ld: warning: search path|x86_64 architecture is deprecated" || true; }
-swift build -c release --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" 2> >(quiet >&2)
+lowprio swift build -c release -j "$JOBS" -Xswiftc -num-threads -Xswiftc 2 --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" 2> >(quiet >&2)
 BIN="$(swift build -c release --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" --show-bin-path 2> >(quiet >&2))/$APP"
 [[ -f "$BIN" ]] || die "binary not found at $BIN"
 

@@ -11,6 +11,9 @@ final class MonitorModel: ObservableObject {
   @Published private(set) var snapshot: SystemSnapshot?
   @Published private(set) var expanded: Metric?
   @Published private(set) var groups: [ProcessGroup] = []
+  /// Recent die temperatures (°C), oldest first, for the graph. Cleared when the tab is left.
+  @Published private(set) var temperatureHistory: [Double] = []
+  static let historyLimit = 90
   @Published var notice: String?
   @Published private(set) var openGroups: Set<String> = []
   /// Filters the app list (both CPU and memory) by app or process name.
@@ -42,6 +45,7 @@ final class MonitorModel: ObservableObject {
       stopTimer()
       collapse()
       snapshot = nil  // leaving the tab discards its data
+      temperatureHistory = []
     }
   }
 
@@ -65,6 +69,12 @@ final class MonitorModel: ObservableObject {
 
   func tick() {
     snapshot = sampler.sample()
+    if let t = snapshot?.temperature {
+      temperatureHistory.append(t.average)
+      if temperatureHistory.count > Self.historyLimit {
+        temperatureHistory.removeFirst(temperatureHistory.count - Self.historyLimit)
+      }
+    }
     if expanded != nil { groups = processes.sample() }
   }
 

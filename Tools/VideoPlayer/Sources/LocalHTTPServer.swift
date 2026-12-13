@@ -434,6 +434,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
     stateLock.unlock()
 
     sessions.forEach { $0.cancel() }
+    engine.cancelBackgroundWork()
     currentListener?.cancel()
     if wasRunning {
       notifyStats()
@@ -481,7 +482,8 @@ public final class LocalHTTPServer: @unchecked Sendable {
       return
     }
     let before = clients.count
-    clients = clients.filter { now.timeIntervalSince($0.value) < 90 }
+    // Hidden tabs are throttled to about one ping a minute, so allow comfortably more than that.
+    clients = clients.filter { now.timeIntervalSince($0.value) < 150 }
     let changed = clients.count != before
     let empty = clients.isEmpty && activeSessions.isEmpty
     let uptime = now.timeIntervalSince(startedAt)
@@ -504,7 +506,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
       stateLock.unlock()
       return
     }
-    clients = clients.filter { now.timeIntervalSince($0.value) < 90 }
+    clients = clients.filter { now.timeIntervalSince($0.value) < 150 }
     let shouldStop = clients.isEmpty && (force || activeSessions.isEmpty)
     stateLock.unlock()
 
@@ -802,15 +804,26 @@ public final class LocalHTTPServer: @unchecked Sendable {
         self.sendJSON(conn, status: 200, body: ["t": kt])
       }
 
-    case "/api/frame":
+    case "/api/sprite-info":
       let file = query["file"] ?? ""
-      guard let t = VideoMediaEngine.parseSeconds(query["t"]) else {
-        sendJSON(conn, status: 400, body: ["error": "Invalid time"])
-        return
-      }
+      let start = query["start"] == "1"
       let customFFmpeg = delegate?.serverConfigSnapshot().customFFmpegPath ?? ""
       DispatchQueue.global(qos: .userInitiated).async {
-        if let jpeg = self.engine.frameJPEG(file: file, time: t, customFFmpegPath: customFFmpeg) {
+        if let info = self.engine.spriteInfo(file: file, start: start, customFFmpegPath: customFFmpeg) {
+          self.sendEncodable(conn, status: 200, value: info)
+        } else {
+          self.sendJSON(conn, status: 404, body: ["error": "Can't make previews for this file."])
+        }
+      }
+
+    case "/api/sprite":
+      let file = query["file"] ?? ""
+      guard let n = Int(query["n"] ?? ""), n >= 0, n < 10_000 else {
+        sendJSON(conn, status: 400, body: ["error": "Invalid sheet"])
+        return
+      }
+      DispatchQueue.global(qos: .userInitiated).async {
+        if let jpeg = self.engine.spriteSheet(file: file, n: n) {
           self.sendResponse(
             conn, status: 200, contentType: "image/jpeg", cacheControl: "max-age=86400", body: jpeg)
         } else {

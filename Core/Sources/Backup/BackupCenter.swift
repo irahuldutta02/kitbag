@@ -90,8 +90,6 @@ public final class BackupCenter: ObservableObject {
     static let last = "kitbag.backup.last"
     static let exclude = "kitbag.backup.exclude"
   }
-  private static let pwService = "Kitbag Backup Password"
-  private static let pwAccount = "backup"
 
   private let defaults: UserDefaults
   private var timer: Timer?
@@ -108,7 +106,7 @@ public final class BackupCenter: ObservableObject {
     keepCount = defaults.object(forKey: Keys.keep) as? Int ?? 7
     lastBackup = defaults.object(forKey: Keys.last) as? Date
     excluded = Set(defaults.stringArray(forKey: Keys.exclude) ?? [])
-    hasPassword = BackupKeychain.exists(service: Self.pwService, account: Self.pwAccount)
+    hasPassword = KitbagKeychain.shared.contains(.backupPassword)
   }
 
   public var folderDisplay: String { (folder.path as NSString).abbreviatingWithTildeInPath }
@@ -121,11 +119,11 @@ public final class BackupCenter: ObservableObject {
   // MARK: Password
 
   public func setPassword(_ new: String?) throws {
-    if let new {
-      guard new.count >= 8 else { throw BackupError.weakPassword }
-      try BackupKeychain.write(Data(new.utf8), service: Self.pwService, account: Self.pwAccount)
-    } else {
-      BackupKeychain.delete(service: Self.pwService, account: Self.pwAccount)
+    if let new, new.count < 8 { throw BackupError.weakPassword }
+    do {
+      try KitbagKeychain.shared.set(.backupPassword, new.map { Data($0.utf8) })
+    } catch is KitbagKeychain.Locked {
+      throw BackupError.keychainLocked
     }
     hasPassword = new != nil
   }
@@ -167,8 +165,12 @@ public final class BackupCenter: ObservableObject {
   }
 
   private func savedPassword(interactive: Bool) throws -> String? {
-    try BackupKeychain.read(service: Self.pwService, account: Self.pwAccount, interactive: interactive)
-      .flatMap { String(data: $0, encoding: .utf8) }
+    do {
+      return try KitbagKeychain.shared.get(.backupPassword, interactive: interactive)
+        .flatMap { String(data: $0, encoding: .utf8) }
+    } catch is KitbagKeychain.Locked {
+      throw BackupError.keychainLocked
+    }
   }
 
   // MARK: Folder

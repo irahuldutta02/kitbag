@@ -6,9 +6,6 @@ import Foundation
 public enum VideoQuality: String, CaseIterable, Codable, Identifiable, Sendable {
   case orig
   case enhance
-  case p1080 = "1080"
-  case p1440 = "1440"
-  case p2160 = "2160"
 
   public var id: String { rawValue }
 
@@ -16,9 +13,6 @@ public enum VideoQuality: String, CaseIterable, Codable, Identifiable, Sendable 
     switch self {
     case .orig: return "Original"
     case .enhance: return "Enhanced (Denoise + Sharpen)"
-    case .p1080: return "Upscale to 1080p"
-    case .p1440: return "Upscale to 1440p"
-    case .p2160: return "Upscale to 4K"
     }
   }
 
@@ -26,9 +20,6 @@ public enum VideoQuality: String, CaseIterable, Codable, Identifiable, Sendable 
     switch self {
     case .orig: return "Original"
     case .enhance: return "Enhanced"
-    case .p1080: return "1080p"
-    case .p1440: return "1440p"
-    case .p2160: return "4K"
     }
   }
 }
@@ -520,7 +511,7 @@ public final class VideoPlayerSettings: ObservableObject {
     preferredAudioLanguage = defaults.string(forKey: Key.preferredAudioLanguage) ?? "default"
     subtitleBehavior =
       defaults.string(forKey: Key.subtitleBehavior).flatMap(SubtitleBehavior.init(rawValue:))
-      ?? .auto
+      ?? .off
     rememberPosition = (defaults.object(forKey: Key.rememberPosition) as? Bool) ?? true
     hardwareAcceleration = (defaults.object(forKey: Key.hardwareAcceleration) as? Bool) ?? true
     theme = defaults.string(forKey: Key.theme).flatMap(PlayerTheme.init(rawValue:)) ?? .system

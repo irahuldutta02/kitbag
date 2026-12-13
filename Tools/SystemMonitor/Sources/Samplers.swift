@@ -20,6 +20,7 @@ struct SystemSnapshot: Equatable {
   var netDown: Double = 0  // bytes/s
   var netUp: Double = 0
   var battery: BatteryInfo?
+  var temperature: TemperatureReading?
 }
 
 /// All samplers use direct system APIs (no subprocesses).
@@ -30,6 +31,7 @@ struct SystemSampler {
   private var storage: (used: UInt64, total: UInt64) = (0, 0)
   private var ticks = 0
   private var health: (health: Double, cycles: Int?)?
+  private let thermal = TemperatureSensor()
 
   mutating func sample(now: Date = Date()) -> SystemSnapshot {
     var s = SystemSnapshot()
@@ -69,6 +71,7 @@ struct SystemSampler {
       s.netDown = clamp(Double(down) / dt)
       s.netUp = clamp(Double(up) / dt)
     }
+    s.temperature = thermal.read()
     s.battery = Self.battery()
     s.battery?.health = health?.health
     s.battery?.cycles = health?.cycles
@@ -76,7 +79,10 @@ struct SystemSampler {
   }
 
   /// Forces storage/battery health to refresh on the next sample (call when polling restarts).
-  mutating func reset() { ticks = 0 }
+  mutating func reset() {
+    ticks = 0
+    thermal.reload()
+  }
 
   // MARK: pure helpers (tested)
 

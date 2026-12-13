@@ -116,7 +116,7 @@ undo_version() { git checkout HEAD -- "$PLIST" 2>/dev/null || true; }
 trap 'undo_version; die "release failed; the version change was reverted"' ERR
 
 log "Building"
-scripts/build.sh
+ARCHS="${ARCHS:-arm64 x86_64}" scripts/build.sh  # releases run on any Mac, so they are universal
 BUILT=$(ls -t release/*.dmg | head -1)
 [[ -f "$BUILT" ]] || die "no disk image was produced"
 rm -f "$DMG" "$SUM"

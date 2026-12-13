@@ -60,6 +60,28 @@ public struct ProbeResult: Codable, Equatable, Sendable {
   public let audio: [MediaTrackInfo]
   public let subs: [MediaTrackInfo]
   public let external: [ExternalSubtitle]
+  /// Set only when the file looks like an unfinished download (parts of it are empty): the share of it
+  /// that is really on disk, 0...1. nil means it looks complete.
+  public var onDisk: Double? = nil
+}
+
+/// Preview thumbnails for one video, made on request (see `VideoMediaEngine.spriteInfo`).
+public struct SpriteInfo: Codable, Equatable, Sendable {
+  /// Seconds of video between two thumbnails.
+  public let interval: Double
+  public let cols: Int
+  /// Thumbnails per sheet.
+  public let perSheet: Int
+  public let w: Int
+  public let h: Int
+  public let count: Int
+  /// Sheets the whole film needs, and how many are complete.
+  public let sheets: Int
+  public let ready: Int
+  /// A job is making them right now.
+  public let running: Bool
+  /// Finished (successfully or not); no more sheets will appear.
+  public let done: Bool
 }
 
 public struct FFmpegStatus: Equatable, Sendable {
@@ -372,7 +394,8 @@ public final class VideoMediaEngine: @unchecked Sendable {
       throw MediaEngineError.probeFailed(msg.isEmpty ? "ffprobe could not read this file." : msg)
     }
 
-    let parsed = try Self.parseProbeJSON(outData, filePath: file)
+    var parsed = try Self.parseProbeJSON(outData, filePath: file)
+    parsed.onDisk = Self.unfinishedShare(of: file)
     lock.lock()
     if probeCache.count > 128 { probeCache.removeAll() }
     probeCache[cacheKey] = parsed
@@ -488,6 +511,9 @@ public final class VideoMediaEngine: @unchecked Sendable {
 
   // MARK: - FFmpeg Stream Arguments
 
+  /// Just over the 3/23 s ffmpeg subtracts from a seek target when the video has B-frames.
+  private static let keyframeNudge = 0.15
+
   public static func buildStreamArguments(
     file: String,
     audioTrackID: Int,
@@ -507,15 +533,6 @@ public final class VideoMediaEngine: @unchecked Sendable {
     case .enhance:
       vf = "hqdn3d=1.5:1.5:6:6,\(sharp)"
       bitrate = "12M"
-    case .p1080:
-      vf = "scale=-2:'max(ih,1080)':flags=lanczos,\(sharp)"
-      bitrate = "14M"
-    case .p1440:
-      vf = "scale=-2:'max(ih,1440)':flags=lanczos,\(sharp)"
-      bitrate = "22M"
-    case .p2160:
-      vf = "scale=-2:'max(ih,2160)':flags=lanczos,\(sharp)"
-      bitrate = "40M"
     }
 
     let aid = max(1, audioTrackID)
@@ -527,20 +544,34 @@ public final class VideoMediaEngine: @unchecked Sendable {
     let canCopy = vf == nil && (copyH264 || copyHEVCStream)
 
     var args: [String] = ["-nostdin", "-v", "error"]
-    // Copied video can only start on a keyframe; don't trim the audio to `t` or it starts seconds late.
-    if canCopy && t > 0 { args += ["-noaccurate_seek"] }
     // Hardware decode roughly halves CPU for HEVC/H.264 sources (falls back to software on its own).
     if hardwareAcceleration && !canCopy { args += ["-hwaccel", "videotoolbox"] }
-    args += [
-      "-ss", String(format: "%.3f", t),
-      "-i", file,
-      "-map", "0:v:0",
-      "-map", "0:a:\(aid - 1)?",
-    ]
+    if canCopy && t > 0 {
+      // Copied video can only start on a keyframe, and `t` is that keyframe (the player asked for it).
+      // Seeking ffmpeg to exactly `t` does NOT land there: for files with B-frames it aims ~0.13 s
+      // early, so the video would start one whole keyframe back (seconds) while the audio starts at
+      // `t`, and they stay that far apart. So aim the video input slightly past `t`, then add the
+      // same amount back to its timestamps. The audio is re-encoded, so a second input seeks to `t`.
+      let nudge = Self.keyframeNudge
+      args += [
+        "-noaccurate_seek", "-ss", String(format: "%.3f", t + nudge),
+        "-itsoffset", String(format: "%.3f", nudge), "-i", file,
+        "-ss", String(format: "%.3f", t), "-i", file,
+        "-map", "0:v:0",
+        "-map", "1:a:\(aid - 1)?",
+      ]
+    } else {
+      args += [
+        "-ss", String(format: "%.3f", t),
+        "-i", file,
+        "-map", "0:v:0",
+        "-map", "0:a:\(aid - 1)?",
+      ]
+    }
 
     if canCopy {
       args += ["-c:v", "copy"]
-      if copyHEVCStream { args += ["-tag:v", "hvc1", "-avoid_negative_ts", "make_zero"] }
+      if copyHEVCStream { args += ["-tag:v", "hvc1"] }
     } else {
       if let vf {
         args += ["-vf", vf]
@@ -553,8 +584,11 @@ public final class VideoMediaEngine: @unchecked Sendable {
     }
 
     args += [
-      "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn",
-      "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+      "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-af", "aresample=async=1:first_pts=0", "-sn",
+      "-map_chapters", "-1",
+      // `delay_moov` lets the muxer record each track's start offset (B-frame delay, AAC priming).
+      // Without it those are dropped and picture and sound drift apart by several frames.
+      "-movflags", "frag_keyframe+empty_moov+delay_moov+default_base_moof",
       "-f", "mp4", "pipe:1",
     ]
     return args
@@ -707,55 +741,175 @@ public final class VideoMediaEngine: @unchecked Sendable {
     return pts.min() ?? time
   }
 
-  private let frameQueue: OperationQueue = {
+  // MARK: - Unfinished downloads
+
+  /// For a file that is still downloading (or was cut short), the share of it that is really on disk.
+  /// Downloaders reserve the full size up front, so the missing parts are holes or zeros; seeking into
+  /// them can never work. nil when the file looks complete.
+  public static func unfinishedShare(of path: String) -> Double? {
+    var st = stat()
+    guard stat(path, &st) == 0, st.st_size > 0 else { return nil }
+    let size = Double(st.st_size)
+    // Holes take no space on disk. (Some network volumes report 0 blocks; ignore those.)
+    let used = Double(st.st_blocks) * 512
+    let share = used > 0 ? min(1, used / size) : 1
+    if share < 0.9, st.st_size > 50_000_000 { return share }
+    // A pre-filled file has no holes, but its tail is all zeros.
+    guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? h.close() }
+    let tail = Int(min(Int64(65_536), Int64(st.st_size)))
+    do {
+      try h.seek(toOffset: UInt64(st.st_size) - UInt64(tail))
+      if let data = try h.read(upToCount: tail), data.count == tail, !data.contains(where: { $0 != 0 }) {
+        return min(share, 0.99)
+      }
+    } catch {}
+    return nil
+  }
+
+  // MARK: - Seek preview thumbnails
+
+  private static let spriteCols = 10
+  private static let spriteRows = 10
+  private static let spriteWidth = 200
+
+  private let spriteQueue: OperationQueue = {
     let q = OperationQueue()
-    q.maxConcurrentOperationCount = 3
-    q.qualityOfService = .userInitiated
+    q.maxConcurrentOperationCount = 1
+    q.qualityOfService = .utility
     return q
   }()
+  private var spriteJobs: Set<String> = []
+  private var spriteProcess: Process?
+  private var spritesCancelled = false
 
-  /// Returns a small JPEG frame at `time` (rounded to 5s buckets), cached on disk. Blocks; call off the main thread.
-  public func frameJPEG(file: String, time: Double, customFFmpegPath: String = "") -> Data? {
-    let path = Self.expandPath(file)
-    guard Self.isVideoPath(path), FileManager.default.fileExists(atPath: path) else { return nil }
-    guard time.isFinite else { return nil }
-    let bucket = Int((min(max(time, 0), Self.maxSeconds) / 5).rounded()) * 5
+  private func spriteDirectory(for path: String) -> URL {
     let attrs = try? FileManager.default.attributesOfItem(atPath: path)
     let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
     let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     let digest = Insecure.MD5.hash(data: Data("\(path):\(Int64(mtime)):\(size)".utf8))
       .prefix(8).map { String(format: "%02x", $0) }.joined()
-    let dir = cacheDirectory.appendingPathComponent("frames", isDirectory: true)
-    let dst = dir.appendingPathComponent("\(digest)-\(bucket).jpg")
-    if let cached = try? Data(contentsOf: dst), !cached.isEmpty { return cached }
-    guard let ffmpeg = Self.resolveBinaries(customFFmpegPath: customFFmpegPath).ffmpeg else { return nil }
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return cacheDirectory.appendingPathComponent("sprites/v2-\(digest)", isDirectory: true)
+  }
 
-    var result: Data?
-    let sem = DispatchSemaphore(value: 0)
-    frameQueue.addOperation {
-      defer { sem.signal() }
-      if let cached = try? Data(contentsOf: dst), !cached.isEmpty { result = cached; return }
-      let tmp = dir.appendingPathComponent("\(digest)-\(bucket)-\(UUID().uuidString).jpg")
+  private static func sheetName(_ n: Int) -> String { String(format: "s%03d.jpg", n + 1) }
+
+  /// Describes the preview thumbnails of a video. Only with `start: true` does it begin making them
+  /// (in the background, when they don't exist yet); otherwise it just reports what exists.
+  /// A sheet is one JPEG of 100 thumbnails; the player cuts the picture under the pointer out of it.
+  public func spriteInfo(file: String, start: Bool, customFFmpegPath: String = "") -> SpriteInfo? {
+    let path = Self.expandPath(file)
+    guard Self.isVideoPath(path), FileManager.default.fileExists(atPath: path),
+      let probed = try? probe(file: path, customFFmpegPath: customFFmpegPath),
+      let video = probed.video, let vw = video.width, let vh = video.height, vw > 0, vh > 0,
+      probed.duration.isFinite, probed.duration > 1
+    else { return nil }
+
+    let w = Self.spriteWidth
+    let h = max(2, Int((Double(w) * Double(vh) / Double(vw) / 2).rounded()) * 2)
+    // Short videos get a picture every second or so (about 100 of them); films every 10 s; very long
+    // videos wider spacing, so a few sheets still cover them.
+    let interval: Double =
+      probed.duration <= 1_000 ? max(1, (probed.duration / 100).rounded(.up))
+      : probed.duration <= 9_000 ? 10 : (probed.duration / 900 / 5).rounded(.up) * 5
+    let perSheet = Self.spriteCols * Self.spriteRows
+    let count = max(1, Int((probed.duration / interval).rounded(.up)))
+    let sheets = (count + perSheet - 1) / perSheet
+
+    let dir = spriteDirectory(for: path)
+    var done = FileManager.default.fileExists(atPath: dir.appendingPathComponent("done").path)
+    if !done && start {
+      startSpriteJob(
+        path: path, dir: dir, w: w, h: h, interval: interval,
+        keyframesOnly: probed.duration > 1_200, customFFmpegPath: customFFmpegPath)
+    }
+    lock.lock()
+    let running = spriteJobs.contains(dir.path)
+    lock.unlock()
+    if !running { done = FileManager.default.fileExists(atPath: dir.appendingPathComponent("done").path) }
+    return SpriteInfo(
+      interval: interval, cols: Self.spriteCols, perSheet: perSheet, w: w, h: h, count: count,
+      sheets: sheets, ready: readySheets(in: dir, done: done), running: running, done: done)
+  }
+
+  /// A sheet is whole once the next one has started (or the job is over); a half-written file is never served.
+  private func readySheets(in dir: URL, done: Bool) -> Int {
+    let fm = FileManager.default
+    var present = 0
+    while fm.fileExists(atPath: dir.appendingPathComponent(Self.sheetName(present)).path) { present += 1 }
+    return done ? present : max(0, present - 1)
+  }
+
+  /// Sheet number `n` (from 0) if it is complete, else nil.
+  public func spriteSheet(file: String, n: Int) -> Data? {
+    let path = Self.expandPath(file)
+    guard n >= 0, Self.isVideoPath(path), FileManager.default.fileExists(atPath: path) else { return nil }
+    let dir = spriteDirectory(for: path)
+    let done = FileManager.default.fileExists(atPath: dir.appendingPathComponent("done").path)
+    guard n < readySheets(in: dir, done: done) else { return nil }
+    return try? Data(contentsOf: dir.appendingPathComponent(Self.sheetName(n)))
+  }
+
+  private func startSpriteJob(
+    path: String, dir: URL, w: Int, h: Int, interval: Double, keyframesOnly: Bool, customFFmpegPath: String
+  ) {
+    guard let ffmpeg = Self.resolveBinaries(customFFmpegPath: customFFmpegPath).ffmpeg else { return }
+    lock.lock()
+    if spriteJobs.contains(dir.path) { lock.unlock(); return }
+    spriteJobs.insert(dir.path)
+    spritesCancelled = false
+    lock.unlock()
+
+    spriteQueue.addOperation { [weak self] in
+      guard let self else { return }
+      defer {
+        self.lock.lock()
+        self.spriteJobs.remove(dir.path)
+        self.spriteProcess = nil
+        self.lock.unlock()
+      }
+      let fm = FileManager.default
+      // A leftover from a run that was cut short: start clean.
+      try? fm.removeItem(at: dir)
+      guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return }
+
       let p = Process()
       p.executableURL = URL(fileURLWithPath: ffmpeg)
-      p.arguments = [
-        "-nostdin", "-v", "error", "-y", "-ss", String(bucket), "-i", path, "-map", "0:v:0",
-        "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", tmp.path,
+      // A film decodes only its key frames, so it takes well under a minute; `fps` repeats the latest
+      // one to fill every slot. A short clip has too few key frames (maybe one), so it is decoded fully.
+      p.arguments = ["-nostdin", "-v", "error", "-y"] + (keyframesOnly ? ["-skip_frame", "nokey"] : []) + [
+        "-i", path, "-map", "0:v:0", "-an", "-sn",
+        "-vf", "setpts=PTS-STARTPTS,fps=1/\(Int(interval)),scale=\(w):\(h):flags=fast_bilinear,tile=\(Self.spriteCols)x\(Self.spriteRows)",
+        "-q:v", "6", dir.appendingPathComponent("s%03d.jpg").path,
       ]
+      p.standardInput = FileHandle.nullDevice
       p.standardOutput = FileHandle.nullDevice
       p.standardError = FileHandle.nullDevice
+      p.qualityOfService = .userInitiated
+      self.lock.lock()
+      if self.spritesCancelled { self.lock.unlock(); return }
+      self.spriteProcess = p
+      self.lock.unlock()
       do { try p.run() } catch { return }
       p.waitUntilExit()
-      if let d = try? Data(contentsOf: tmp), !d.isEmpty {
-        Self.publish(tmp, as: dst)
-        result = d
-      } else {
-        try? FileManager.default.removeItem(at: tmp)
-      }
+
+      self.lock.lock()
+      let cancelled = self.spritesCancelled
+      self.lock.unlock()
+      // Cancelled runs leave no marker, so the next request starts over. A failed run (an unfinished
+      // download, say) still counts as over, with whatever sheets it managed to write.
+      if !cancelled { try? Data().write(to: dir.appendingPathComponent("done")) }
     }
-    sem.wait()
-    return result
+  }
+
+  /// Stops background work (preview generation). Called when the server shuts down.
+  public func cancelBackgroundWork() {
+    lock.lock()
+    spritesCancelled = true
+    let p = spriteProcess
+    lock.unlock()
+    spriteQueue.cancelAllOperations()
+    if let p, p.isRunning { p.terminate() }
   }
 
   /// Moves a finished temporary file into the cache; if the cache entry already exists, drops the temporary one.

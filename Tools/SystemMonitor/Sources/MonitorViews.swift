@@ -82,6 +82,8 @@ struct MonitorView: View {
         }
         .card(padding: 10)
 
+        TemperatureCard(reading: s.temperature, history: model.temperatureHistory, interval: model.interval)
+
         if let b = s.battery { BatteryCard(battery: b) }
 
         if let n = model.notice {
@@ -208,6 +210,129 @@ private struct NetworkStat: View {
     .padding(.horizontal, 6)
     .frame(maxWidth: .infinity)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// Current die temperature plus how it has moved since the tab was opened.
+private struct TemperatureCard: View {
+  let reading: TemperatureReading?
+  let history: [Double]  // °C, oldest first
+  let interval: TimeInterval
+
+  private var state: ProcessInfo.ThermalState { ProcessInfo.processInfo.thermalState }
+  private var stateText: LocalizedStringKey {
+    switch state {
+    case .nominal: return "Normal"
+    case .fair: return "Warm"
+    case .serious: return "Hot"
+    case .critical: return "Critical"
+    @unknown default: return "Normal"
+    }
+  }
+  private var hot: Bool { state == .serious || state == .critical || (reading?.average ?? 0) >= 95 }
+  private var tint: Color {
+    if hot { return KitbagUI.danger }
+    return state == .fair ? KitbagUI.warning : KitbagUI.success
+  }
+
+  private static var fahrenheit: Bool { Locale.current.measurementSystem == .us }
+  private func shown(_ c: Double) -> Double { Self.fahrenheit ? c * 9 / 5 + 32 : c }
+  private func degrees(_ c: Double) -> String { "\(Int(shown(c).rounded()))°" }
+  private var unit: String { Self.fahrenheit ? "F" : "C" }
+
+  private var span: String {
+    let seconds = Int(Double(max(history.count - 1, 0)) * interval)
+    return seconds < 90 ? "\(max(seconds, 1)) s" : "\(Int((Double(seconds) / 60).rounded())) min"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 6) {
+        Image(systemName: "thermometer.medium")
+          .font(.system(size: 13.5, weight: .semibold))
+          .foregroundStyle(tint)
+        Text("Temperature").font(.callout.weight(.semibold))
+        Text(stateText)
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(tint)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 1.5)
+          .background(tint.opacity(0.14), in: Capsule())
+        Spacer()
+        if let r = reading {
+          Text("\(degrees(r.average))\(unit)")
+            .font(.callout.weight(.semibold).monospacedDigit())
+        }
+      }
+
+      if let r = reading {
+        TemperatureGraph(values: history.map(shown), tint: tint)
+          .frame(height: 46)
+        if let lo = history.min(), let hi = history.max() {
+          HStack {
+            Text("Low \(degrees(lo)) · High \(degrees(hi)) · last \(span)")
+            Spacer()
+            Text("Hottest core \(degrees(r.hottest))")
+          }
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+        }
+      } else {
+        Text("Chip temperature isn't available on this Mac.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .card(padding: 11)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+private struct TemperatureGraph: View {
+  let values: [Double]
+  let tint: Color
+
+  var body: some View {
+    GeometryReader { geo in
+      let lo = values.min() ?? 0, hi = values.max() ?? 1
+      // At least 8 degrees tall, so sensor noise doesn't look like a spike.
+      let pad = max((8 - (hi - lo)) / 2, 1)
+      let floor = lo - pad, range = (hi + pad) - floor
+      let n = values.count
+      let points: [CGPoint] = values.enumerated().map { i, v in
+        CGPoint(
+          x: n > 1 ? geo.size.width * CGFloat(i) / CGFloat(n - 1) : geo.size.width,
+          y: geo.size.height * (1 - CGFloat((v - floor) / range)))
+      }
+      ZStack {
+        VStack(spacing: 0) {
+          ForEach(0..<3) { _ in
+            Divider().opacity(0.35)
+            Spacer(minLength: 0)
+          }
+        }
+        if points.count > 1 {
+          Path { p in
+            p.move(to: CGPoint(x: points[0].x, y: geo.size.height))
+            points.forEach { p.addLine(to: $0) }
+            p.addLine(to: CGPoint(x: points[points.count - 1].x, y: geo.size.height))
+            p.closeSubpath()
+          }
+          .fill(LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+          Path { p in
+            p.move(to: points[0])
+            points.dropFirst().forEach { p.addLine(to: $0) }
+          }
+          .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
+        if let last = points.last {
+          Circle().fill(tint).frame(width: 6, height: 6).position(last)
+        }
+      }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    .accessibilityHidden(true)
   }
 }
 

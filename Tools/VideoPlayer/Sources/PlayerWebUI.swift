@@ -716,6 +716,7 @@ enum PlayerWebUI {
     pointer-events: none;
   }
   @keyframes sp { to { transform: rotate(360deg); } }
+  #refreshBtn.spinning svg { animation: sp 0.7s linear infinite; }
 
   #hud {
     position: absolute;
@@ -784,6 +785,7 @@ enum PlayerWebUI {
     color: rgba(255, 255, 255, 0.9);
     flex: none;
   }
+  .top-badge.warn { color: #ffd479; border-color: rgba(255, 212, 121, 0.55); background: rgba(255, 190, 70, 0.16); }
 
   /* Bottom floating Liquid Glass dock */
   #botWrap {
@@ -811,8 +813,8 @@ enum PlayerWebUI {
     position: absolute;
     bottom: 24px;
     transform: translateX(-50%);
-    padding: 3px 8px;
-    border-radius: 7px;
+    padding: 4px;
+    border-radius: 10px;
     background: rgba(20, 20, 26, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.18);
     font-size: 11.5px;
@@ -820,10 +822,31 @@ enum PlayerWebUI {
     font-variant-numeric: tabular-nums;
     pointer-events: none;
     white-space: nowrap;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
   }
-  #seekTip.has-img { padding: 4px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
-  #seekTip img { display: block; width: 200px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 7px; background: rgba(255,255,255,0.08); }
-  #seekTip img[hidden] { display: none; }
+  #seekTip[hidden] { display: none; }
+  #seekTip.text-only { padding: 3px 8px; border-radius: 7px; }
+  #seekSprite { border-radius: 7px; background-color: rgba(255,255,255,0.08); background-repeat: no-repeat; }
+  #seekTip.text-only #seekSprite { display: none; }
+  #prevBtn {
+    display: inline-flex; align-items: center; gap: 7px;
+    font: inherit; font-size: 12px; font-weight: 700;
+    padding: 5px 11px; border-radius: 999px; cursor: pointer; flex: none;
+    color: rgba(255, 255, 255, 0.92);
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+  }
+  #prevBtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
+  #prevBtn:disabled { cursor: default; opacity: 0.85; }
+  #prevBtn i {
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: #fff;
+    animation: sp 0.78s linear infinite;
+  }
+  #prevBtn[hidden] { display: none; }
 
   .bar {
     display: flex;
@@ -1018,6 +1041,7 @@ enum PlayerWebUI {
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M10.2 5H4.5A2.5 2.5 0 0 0 2 7.5v9A2.5 2.5 0 0 0 4.5 19h15a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 19.5 7H12l-1.8-2z"/></symbol>
   <symbol id="i-film" viewBox="0 0 24 24"><path d="M18 4v1.5h-2V4H8v1.5H6V4H4v16h2v-1.5h2V20h8v-1.5h2V20h2V4h-2zM8 17H6v-2h2v2zm0-4H6v-2h2v2zm0-4H6V7h2v2zm10 8h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V7h2v2z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.7 13.3l4.2 4.2 1.4-1.4-4.2-4.2A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.74 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 15.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4zm1.5-4.7c-.7.5-.8.8-.8 1.5h-1.8c0-1.3.4-2 1.3-2.6.8-.5 1.2-.9 1.2-1.6 0-.9-.7-1.5-1.7-1.5-1 0-1.7.6-1.8 1.6H8.1C8.2 7.8 9.8 6.5 12 6.5c2 0 3.5 1.2 3.5 3.1 0 1.3-.7 2.1-2 2.9z"/></symbol>
 </svg>
@@ -1045,6 +1069,7 @@ enum PlayerWebUI {
         <button class="btn nav" id="navFwd" title="Open folder (⌘↓ or ⌘])" disabled><svg style="transform:rotate(180deg)"><use href="#i-back"/></svg></button>
         <input class="field" id="dir" placeholder="Type a path and press Enter, e.g. ~/Movies" spellcheck="false" autocomplete="off" autocapitalize="off">
         <button class="btn primary" id="pick">Choose File…</button>
+        <button class="btn nav" id="refreshBtn" title="Refresh the list"><svg><use href="#i-refresh"/></svg></button>
         <button class="btn nav" id="cfgBtn" title="Appearance"><svg><use href="#i-sliders"/></svg></button>
       </div>
       <div class="subbar">
@@ -1100,9 +1125,6 @@ enum PlayerWebUI {
         <select id="qual">
           <option value="orig">Original</option>
           <option value="enhance">Enhanced (Denoise + Sharpen)</option>
-          <option value="1080">Upscale to 1080p</option>
-          <option value="1440">Upscale to 1440p</option>
-          <option value="2160">Upscale to 4K</option>
         </select>
         <div class="mut" id="qhint" style="margin-top:6px"></div>
         <div class="play-actions">
@@ -1126,7 +1148,9 @@ enum PlayerWebUI {
     <button class="pb txt" id="back"><svg><use href="#i-back"/></svg>Library</button>
     <div id="ttl"></div>
     <span class="top-badge" id="qualBadge" hidden></span>
+    <span class="top-badge warn" id="incBadge" hidden>Incomplete file</span>
     <span class="sp"></span>
+    <button id="prevBtn" title="Make thumbnail previews for the seek bar" hidden>Generate previews</button>
     <button class="pb" id="pip" title="Picture in Picture (P)" hidden><svg><use href="#i-pip"/></svg></button>
     <button class="pb" id="keysBtn" title="Keyboard shortcuts (?)"><svg><use href="#i-help"/></svg></button>
   </div>
@@ -1134,7 +1158,7 @@ enum PlayerWebUI {
   <div id="botWrap">
     <div id="bot">
       <div class="seek-wrap">
-        <div id="seekTip" hidden><img id="seekImg" alt="" hidden><span id="seekTime">0:00</span></div>
+        <div id="seekTip" hidden><div id="seekSprite"></div><span id="seekTime">0:00</span></div>
         <input type="range" id="seek" min="0" max="1" step="0.1" value="0">
       </div>
       <div class="bar">
@@ -1162,9 +1186,6 @@ enum PlayerWebUI {
         <select class="pop" id="pq" title="Video quality">
           <option value="orig">Original</option>
           <option value="enhance">Enhanced</option>
-          <option value="1080">1080p</option>
-          <option value="1440">1440p</option>
-          <option value="2160">4K</option>
         </select>
         <select class="pop" id="paud" title="Audio track"></select>
         <select class="pop" id="psub" title="Subtitles"></select>
@@ -1243,7 +1264,7 @@ let cfg = {
   defaultSpeed: 1,
   skipSeconds: 10,
   preferredAudioLanguage: 'default',
-  subtitleBehavior: 'auto',
+  subtitleBehavior: 'off',
   rememberPosition: true,
   hardwareAcceleration: true,
   theme: 'system',
@@ -1470,6 +1491,40 @@ function renderList() {
   if (strip.childElementCount) $('list').prepend(strip);
 }
 
+/** Re-reads the current folder (new, renamed or deleted files, watch progress) without losing the filter or scroll spot. */
+let refreshing = false;
+async function refreshList() {
+  if (refreshing || !$('player').hidden || !cwd) return;
+  refreshing = true;
+  $('refreshBtn').classList.add('spinning');
+  const started = Date.now();
+  try {
+    const d = await api('/api/ls?dir=' + encodeURIComponent(cwd));
+    if ($('player').hidden) {
+      const top = $('list').scrollTop;
+      currentEntries = d.entries;
+      subDirs = d.entries.filter((e) => e.type === 'dir').map((e) => e.path);
+      parent = d.parent;
+      await loadRecents();
+      if ($('player').hidden) {
+        renderList();
+        $('list').scrollTop = top;
+        const sel = current && document.querySelector(`.row[data-path="${CSS.escape(current.path)}"]`);
+        if (sel) sel.classList.add('sel');
+      }
+    }
+  } catch {
+    ls(cwd);  // the folder itself is gone: fall back to a normal load
+  }
+  // keep the spinner visible long enough to read as "done"
+  setTimeout(() => { $('refreshBtn').classList.remove('spinning'); refreshing = false; }, Math.max(0, 450 - (Date.now() - started)));
+}
+$('refreshBtn').onclick = refreshList;
+// Coming back to the page (switching tabs or windows, back from the player) shows what is on disk now.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshList(); });
+window.addEventListener('focus', refreshList);
+window.addEventListener('pageshow', (e) => { if (e.persisted) refreshList(); });
+
 async function ls(dir) {
   const tok = ++lsToken;
   try {
@@ -1523,7 +1578,7 @@ function pickPreferredAudio(audioTracks) {
 }
 
 function pickPreferredSub(p) {
-  const mode = cfg.subtitleBehavior || 'auto';
+  const mode = cfg.subtitleBehavior || 'off';
   if (mode === 'off') return 'no';
   if (mode === 'externalOnly') return p.external.length ? 'file:' + p.external[0].path : 'no';
   if (mode === 'defaultTrack') {
@@ -1539,9 +1594,6 @@ function pickPreferredSub(p) {
 const QH = {
   orig: 'Direct stream copy for H.264 from 0:00, otherwise hardware-accelerated H.264.',
   enhance: 'Hardware re-encode with light denoise + crisp sharpening.',
-  1080: 'Upscales smaller videos to 1080p with Lanczos + sharpening.',
-  1440: 'Upscales smaller videos to 1440p with Lanczos + sharpening.',
-  2160: 'Upscales smaller videos to 4K with Lanczos + sharpening.',
 };
 
 function updateQualityHint() {
@@ -1589,6 +1641,7 @@ async function select(e, el) {
     if (subTotal) pills.push(`${subTotal} Sub${subTotal === 1 ? '' : 's'}`);
     $('metaPills').replaceChildren(...pills.map((t) => Object.assign(document.createElement('span'), { className: 'meta-pill', textContent: t })));
     $('meta').textContent = '';
+    if (p.onDisk != null) $('status').textContent = '⚠ ' + unfinishedText(p.onDisk);
 
     $('audio').replaceChildren(...(p.audio.length ? p.audio.map((t) => opt(t.id, trackLabel(t))) : [opt('1', 'No audio track')]));
     $('audio').value = pickPreferredAudio(p.audio);
@@ -1686,6 +1739,15 @@ document.addEventListener('mouseup', (e) => {
 /* ---------------- Player ---------------- */
 const v = $('v');
 let P = null, offset = 0, cues = [], subOffset = 0, lastSubChoice = 'no';
+// The stream the server sends can't be scrubbed (the browser reports it as non-seekable), so every seek
+// restarts it at the new time. `intent` is whether playback should run once that restart is up; the play
+// button changes it while a seek is still waiting, so a pause or play during the delay isn't lost.
+let intent = true, restarting = false;
+// A seek that is waiting out its short delay (rapid arrow presses add up into one restart).
+let seekTimer = 0, seekTarget = null, jumpAcc = 0;
+let waitingSince = 0;
+// Previews are being generated: the video stays paused until they're done.
+let genBusy = false;
 let dragging = false, showRemaining = false, idleT, lastSave = 0;
 
 const cur = () => offset + (v.currentTime || 0);
@@ -1723,7 +1785,7 @@ function hud(iconId, text = '') {
 
 function updateQualBadge() {
   const q = $('pq').value;
-  const map = { orig: '', enhance: 'Enhanced', 1080: '1080p Upscale', 1440: '1440p Upscale', 2160: '4K Upscale' };
+  const map = { orig: '', enhance: 'Enhanced' };
   const txt = map[q] || (probed && probed.video && probed.video.height ? probed.video.height + 'p' : '');
   $('qualBadge').textContent = txt;
   $('qualBadge').hidden = !txt;
@@ -1737,21 +1799,46 @@ const hevcDirect = (() => {
 let loadTok = 0;
 async function load(t, autoplay = true) {
   if (!P) return;
+  clearTimeout(seekTimer);
+  seekTarget = null;
+  jumpAcc = 0;
   t = Math.min(Math.max(0, t), Math.max(0, dur() - 1));
   const tok = ++loadTok;
   showErr('');
+  waitingSince = 0;
+  intent = autoplay;
+  restarting = true;
   $('spin').hidden = false;
   const direct = hevcDirect && $('pq').value === 'orig' && probed && probed.video && probed.video.codec === 'hevc';
+  // A stream copy can only start on a key frame, so start at the nearest one at or before `t`.
+  // The clock then shows where playback really is, and picture and sound stay together.
+  let from = t;
   if (direct && t > 0) {
-    try { t = (await api(`/api/keyframe?file=${encodeURIComponent(P.path)}&t=${t}`)).t; } catch {}
-    if (tok !== loadTok || !P) return;
+    try { from = Math.min(t, (await api(`/api/keyframe?file=${encodeURIComponent(P.path)}&t=${t}`)).t); } catch {}
   }
-  offset = t;
-  v.src = `/stream?file=${encodeURIComponent(P.path)}&aid=${$('paud').value || 1}&q=${$('pq').value}&t=${t}${direct ? '&vc=1' : ''}`;
+  if (tok !== loadTok || !P) return;
+  restarting = false;
+  offset = from;
+  v.src = `/stream?file=${encodeURIComponent(P.path)}&aid=${$('paud').value || 1}&q=${$('pq').value}&t=${from}${direct ? '&vc=1' : ''}`;
   v.playbackRate = Number($('speed').value) || 1;
-  if (autoplay) v.play().catch(() => {});
-  paintTime(t);
+  if (intent) v.play().catch(() => {});
+  else v.pause();
+  $('ppIc').setAttribute('href', intent ? '#i-pause' : '#i-play');
+  paintTime(from);
   updateQualBadge();
+}
+
+/** Moves to `t` by restarting the stream there after `delay` ms (rapid presses add up into one restart). */
+function seekTo(t, autoplay, delay = 0, acc = 0) {
+  if (!P) return;
+  t = Math.min(Math.max(0, t), Math.max(0, dur() - 1));
+  clearTimeout(seekTimer);
+  intent = autoplay;
+  seekTarget = t;
+  jumpAcc = acc;
+  paintTime(t);
+  $('spin').hidden = false;
+  seekTimer = setTimeout(() => load(t, intent), delay);
 }
 
 async function setSub() {
@@ -1817,7 +1904,9 @@ function start(at = 0) {
 
   let sv = $('sub').value;
   if (sv === 'browse') sv = 'no';
-  P = { path: current.path, dur: probed.duration };
+  P = { path: current.path, dur: probed.duration, onDisk: probed.onDisk ?? null };
+  $('incBadge').hidden = P.onDisk == null;
+  $('incBadge').title = P.onDisk == null ? '' : unfinishedText(P.onDisk);
 
   $('paud').replaceChildren(...(probed.audio.length ? probed.audio.map((t) => opt(t.id, trackLabel(t))) : [opt('1', 'Audio')]));
   $('paud').value = $('audio').value;
@@ -1850,9 +1939,15 @@ function start(at = 0) {
   paintVol();
   setSub();
   load(at);
+  resetSprite();
+  syncSprite(false);  // previews made earlier show up without asking again
   wake();
 }
 $('play').onclick = () => start(0);
+
+function unfinishedText(share) {
+  return `This file is an unfinished download (about ${Math.max(1, Math.round(share * 100))}% is on disk). It plays only up to the first gap, and seeking ahead won't work until the download finishes.`;
+}
 
 function paintTime(c) {
   if (!dragging) $('seek').value = c;
@@ -1876,12 +1971,24 @@ function paintVol() {
 }
 
 function toggle() {
+  if (genBusy) { hud('#i-pause', 'Generating previews…'); return; }
+  if (seekTarget != null || restarting) {
+    // A seek is on its way: just change what happens when it lands.
+    intent = !intent;
+    $('ppIc').setAttribute('href', intent ? '#i-pause' : '#i-play');
+    hud(intent ? '#i-play' : '#i-pause');
+    return;
+  }
   if (v.paused) { v.play().catch(() => {}); hud('#i-play'); }
   else { v.pause(); hud('#i-pause'); }
 }
 function jump(d) {
-  load(cur() + d, !v.paused || v.ended);
-  hud(d < 0 ? '#i-rew' : '#i-fwd', (d > 0 ? '+' : '') + d + 's');
+  // Presses in quick succession add up and restart the stream once, not once per press.
+  const queued = seekTarget != null;
+  const acc = queued ? jumpAcc + d : d;
+  seekTo((queued ? seekTarget : cur()) + d, (queued || restarting) ? intent : (!v.paused || v.ended), 260, acc);
+  const shown = seekTarget != null ? acc : d;
+  hud(d < 0 ? '#i-rew' : '#i-fwd', (shown > 0 ? '+' : '') + shown + 's');
 }
 
 $('pp').onclick = toggle;
@@ -1896,42 +2003,110 @@ $('speed').onchange = () => { v.playbackRate = Number($('speed').value) || 1; };
 $('mute').onclick = () => { v.muted = !v.muted; paintVol(); hud(v.muted ? '#i-mute' : '#i-vol', v.muted ? 'Muted' : `${Math.round(v.volume * 100)}%`); };
 $('vol').oninput = () => { v.muted = false; v.volume = Number($('vol').value); store.set('vol', v.volume); paintVol(); };
 $('seek').oninput = () => { dragging = true; paintTime(Number($('seek').value)); };
-$('seek').onchange = () => { dragging = false; load(Number($('seek').value), !v.paused || v.ended); };
+$('seek').onchange = () => { dragging = false; seekTo(Number($('seek').value), !v.paused || v.ended); };
 $('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('player').requestFullscreen();
 $('pip').onclick = () => {
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
   else v.requestPictureInPicture?.().catch(() => {});
 };
 
-// Hover time preview on scrub bar (time + scene thumbnail)
-let tipTimer = 0, tipReq = 0;
+/* Seek-bar previews: made only when asked (the "Generate previews" button). The server builds sheets of
+   100 thumbnails once per film and keeps them; the picture under the pointer is cut out of a sheet. */
+let sprite = null, spriteTimer = 0, spriteGen = 0;
+const sheetImgs = new Map();
+function resetSprite() {
+  spriteGen++;
+  genBusy = false;
+  sprite = null;
+  clearTimeout(spriteTimer);
+  spriteTimer = 0;
+  sheetImgs.clear();
+  $('prevBtn').hidden = true;
+}
+function sheet(n) {
+  let im = sheetImgs.get(n);
+  if (!im) {
+    im = new Image();
+    im.onerror = () => sheetImgs.delete(n);
+    im.src = `/api/sprite?file=${encodeURIComponent(P.path)}&n=${n}`;
+    sheetImgs.set(n, im);
+  }
+  return im;
+}
+function paintPrevBtn(state, pct = 0) {
+  const b = $('prevBtn');
+  genBusy = state === 'busy';
+  if (genBusy && !v.paused) v.pause();
+  b.hidden = state === 'ready' || state === 'none';
+  b.disabled = state === 'busy';
+  b.replaceChildren();
+  if (state === 'busy') {
+    b.append(document.createElement('i'), document.createTextNode(`Generating previews${pct ? ' ' + pct + '%' : '…'}`));
+  } else {
+    b.textContent = state === 'failed' ? 'Previews failed · Retry' : 'Generate previews';
+  }
+}
+/** Asks the server about the previews; with `start` it also begins making them, then follows progress. */
+async function syncSprite(start) {
+  if (!P) return;
+  const gen = spriteGen, path = P.path;
+  let info = null;
+  try {
+    const r = await fetch(`/api/sprite-info?file=${encodeURIComponent(path)}${start ? '&start=1' : ''}`);
+    if (r.ok) info = await r.json();
+  } catch {}
+  if (gen !== spriteGen || !P || P.path !== path) return;
+  if (!info) { paintPrevBtn(start ? 'failed' : 'none'); return; }
+  sprite = info;
+  for (let n = 0; n < info.ready; n++) sheet(n);
+  if (info.done) {
+    if (info.ready > 0) paintPrevBtn('ready');
+    else paintPrevBtn('failed');
+    return;
+  }
+  if (info.running || start) {
+    paintPrevBtn('busy', info.sheets ? Math.round((info.ready / info.sheets) * 100) : 0);
+    spriteTimer = setTimeout(() => syncSprite(false), 1200);
+  } else {
+    paintPrevBtn('idle');
+  }
+}
+$('prevBtn').onclick = () => { paintPrevBtn('busy'); syncSprite(true); };
+
+/** Draws the preview for time `t`; false if there is none for that spot. */
+function showSprite(t) {
+  if (!sprite || !sprite.done || sprite.ready === 0) return false;
+  const i = Math.min(sprite.count - 1, Math.max(0, Math.round(t / sprite.interval)));
+  const n = Math.floor(i / sprite.perSheet);
+  if (n >= sprite.ready) return false;
+  const im = sheet(n);
+  if (!im.complete || !im.naturalWidth) return false;
+  const k = i % sprite.perSheet;
+  const el = $('seekSprite');
+  el.style.width = sprite.w + 'px';
+  el.style.height = sprite.h + 'px';
+  el.style.backgroundImage = `url("${im.src}")`;
+  el.style.backgroundSize = `${im.naturalWidth}px ${im.naturalHeight}px`;
+  el.style.backgroundPosition = `-${(k % sprite.cols) * sprite.w}px -${Math.floor(k / sprite.cols) * sprite.h}px`;
+  return true;
+}
+
+const THUMB_W = 14;  // width of the slider's knob: the value runs between its centres at both ends
 $('seek').onmousemove = (e) => {
   const d = dur();
-  if (!d) return;
+  if (!d || !sprite || !sprite.done) return;  // the time-only tip isn't worth a distraction
   const rect = $('seek').getBoundingClientRect();
-  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+  const span = Math.max(1, rect.width - THUMB_W);
+  const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left - THUMB_W / 2) / span));
   const t = ratio * d;
+  const tip = $('seekTip');
   $('seekTime').textContent = fmt(t);
-  // keep the thumbnail fully inside the bar
-  const half = 108, px = ratio * rect.width;
-  const clamped = Math.min(rect.width - half, Math.max(half, px));
-  $('seekTip').style.left = clamped + 'px';
-  $('seekTip').hidden = false;
-  clearTimeout(tipTimer);
-  const my = ++tipReq;
-  tipTimer = setTimeout(() => {
-    if (!P) return;  // the player was closed while waiting
-    const img = new Image();
-    img.onload = () => {
-      if (my !== tipReq) return;
-      $('seekImg').src = img.src;
-      $('seekImg').hidden = false;
-      $('seekTip').classList.add('has-img');
-    };
-    img.src = `/api/frame?file=${encodeURIComponent(P.path)}&t=${Math.round(t)}`;
-  }, 120);
+  tip.classList.toggle('text-only', !showSprite(t));
+  tip.hidden = false;
+  const half = (tip.offsetWidth || 208) / 2;
+  tip.style.left = Math.min(rect.width - half, Math.max(half, THUMB_W / 2 + ratio * span)) + 'px';
 };
-$('seek').onmouseleave = () => { clearTimeout(tipTimer); tipReq++; $('seekTip').hidden = true; $('seekImg').hidden = true; $('seekTip').classList.remove('has-img'); };
+$('seek').onmouseleave = () => { $('seekTip').hidden = true; };
 
 function closePlayer() {
   if (pushedPlay && history.state && history.state.play) { history.back(); return; }
@@ -1942,9 +2117,13 @@ function hidePlayer() {
   if ($('player').hidden) return;
   pushedPlay = false;
   save(true);
-  clearTimeout(tipTimer);
-  tipReq++;
   loadTok++;  // lets a keyframe lookup that is still in flight see the player is gone
+  clearTimeout(seekTimer);
+  seekTarget = null;
+  restarting = false;
+  waitingSince = 0;
+  resetSprite();
+  $('seekTip').hidden = true;
   v.pause();
   v.removeAttribute('src');
   v.load();
@@ -1955,7 +2134,7 @@ function hidePlayer() {
   cues = [];
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   closeDetail();
-  loadRecents().then(renderList);
+  refreshList();
 }
 $('back').onclick = closePlayer;
 window.addEventListener('popstate', () => {
@@ -1978,14 +2157,41 @@ function save(force, beacon = false) {
   }
 }
 
-v.onplay = v.onpause = () => { $('ppIc').setAttribute('href', v.paused ? '#i-play' : '#i-pause'); wake(); };
-v.onwaiting = v.onloadstart = () => { $('spin').hidden = false; };
-v.onplaying = v.oncanplay = v.onloadeddata = () => { $('spin').hidden = true; };
-v.onended = () => { $('ppIc').setAttribute('href', '#i-play'); save(true); wake(); };
-v.onerror = () => { if (!P) return; $('spin').hidden = true; showErr('Playback failed. Make sure FFmpeg is installed and this file is readable.'); };
+v.onplay = () => { if (genBusy) { v.pause(); return; } $('ppIc').setAttribute('href', v.paused ? '#i-play' : '#i-pause'); wake(); };
+v.onpause = () => { if (seekTarget != null || restarting) return; $('ppIc').setAttribute('href', v.paused ? '#i-play' : '#i-pause'); wake(); };
+v.onloadstart = () => { $('spin').hidden = false; };
+v.onwaiting = () => { $('spin').hidden = false; if (!waitingSince) waitingSince = Date.now(); };
+v.onplaying = () => { $('spin').hidden = true; waitingSince = 0; };
+v.oncanplay = v.onloadeddata = v.onloadedmetadata = () => { $('spin').hidden = true; };
+
+const lostText = () => P && P.onDisk != null
+  ? `The video stops at ${fmt(cur())}. ${unfinishedText(P.onDisk)}`
+  : `The video stopped early at ${fmt(cur())}. The file may be damaged or still being copied.`;
+v.onended = () => {
+  $('ppIc').setAttribute('href', '#i-play');
+  save(true);
+  wake();
+  if (!P) return;
+  // The stream ran dry well before the end of the film: say why instead of leaving a dead player.
+  if (seekTarget == null && cur() < P.dur - 8) {
+    $('spin').hidden = true;
+    showErr(lostText());
+  }
+};
+v.onerror = () => {
+  if (!P) return;
+  $('spin').hidden = true;
+  showErr(P.onDisk != null ? lostText() : 'Playback failed. Make sure FFmpeg is installed and this file is readable.');
+};
+// Waiting a long time for data that never comes (for example a gap in a half-downloaded file).
+setInterval(() => {
+  if (!P || !waitingSince || !$('perr').hidden || Date.now() - waitingSince < 20000) return;
+  waitingSince = 0;
+  showErr(P.onDisk != null ? lostText() : 'Still waiting for the video. Try seeking again or choosing another quality.');
+}, 1000);
 v.onvolumechange = paintVol;
 v.ontimeupdate = () => {
-  if (!P) return;
+  if (!P || seekTarget != null) return;
   const c = cur();
   paintTime(c);
   save(false);
@@ -1998,7 +2204,7 @@ v.ontimeupdate = () => {
   const t = k ? k.t : '';
   if ($('cue').textContent !== t) $('cue').textContent = t;
 };
-v.onprogress = () => P && paintTime(cur());
+v.onprogress = () => { if (!P) return; if (seekTarget == null) paintTime(cur()); };
 
 const closeDetail = () => { $('detail').hidden = true; document.querySelectorAll('.row.sel').forEach((x) => x.classList.remove('sel')); };
 $('x').onclick = closeDetail;
@@ -2030,7 +2236,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'g' || k === 'G') { if ($('psub').value !== 'no') nudgeSub(-0.5); }
   else if (k === 'h' || k === 'H') { if ($('psub').value !== 'no') nudgeSub(0.5); }
   else if (k === '?') $('keysModal').hidden = !$('keysModal').hidden;
-  else if (k >= '0' && k <= '9' && dur() > 0) { load((Number(k) / 10) * dur(), !v.paused); hud('#i-fwd', `${Number(k) * 10}%`); }
+  else if (k >= '0' && k <= '9' && dur() > 0) { seekTo((Number(k) / 10) * dur(), !v.paused); hud('#i-fwd', `${Number(k) * 10}%`); }
   else if (k === 'Escape') {
     if (!$('keysModal').hidden) $('keysModal').hidden = true;
     else if (!document.fullscreenElement) closePlayer();

@@ -351,7 +351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private func normalizedPanelSize(_ size: NSSize) -> NSSize {
     NSSize(
       width: max(360, size.width.isFinite && size.width > 0 ? size.width : 380),
-      height: max(120, min(size.height.isFinite && size.height > 0 ? size.height : 320, 680))
+      // No fixed upper cap: tall content (e.g. an expanded System Monitor list) must not be
+      // clipped. `panelFrame(for:)` already limits the height to the space on screen.
+      height: max(120, size.height.isFinite && size.height > 0 ? size.height : 320)
     )
   }
 

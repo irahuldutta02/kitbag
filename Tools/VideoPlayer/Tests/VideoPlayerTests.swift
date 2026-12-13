@@ -115,12 +115,12 @@ final class VideoPlayerTests {
     #expect(seekArgs.contains("h264_videotoolbox"))
     #expect(seekArgs.contains("-allow_sw"))
 
-    // Upscale includes scale filter and bitrate
-    let upscaleArgs = VideoMediaEngine.buildStreamArguments(
-      file: "/tmp/a.mp4", audioTrackID: 1, seekTime: 0, quality: .p2160, probe: h264Probe,
+    // Enhanced adds a denoise + sharpen filter and a higher bitrate
+    let enhancedArgs = VideoMediaEngine.buildStreamArguments(
+      file: "/tmp/a.mp4", audioTrackID: 1, seekTime: 0, quality: .enhance, probe: h264Probe,
       hardwareAcceleration: true)
-    #expect(upscaleArgs.contains("-vf"))
-    #expect(upscaleArgs.contains("40M"))
+    #expect(enhancedArgs.contains("-vf"))
+    #expect(enhancedArgs.contains("12M"))
 
     // Software fallback when hardware acceleration is off
     let swArgs = VideoMediaEngine.buildStreamArguments(
@@ -139,7 +139,7 @@ final class VideoPlayerTests {
     let v0 = s1.configVersion
 
     s1.browserBundleID = "com.google.Chrome"
-    s1.defaultQuality = .p1080
+    s1.defaultQuality = .enhance
     s1.skipSeconds = 15
     s1.port = 8088
     s1.theme = .light
@@ -151,7 +151,7 @@ final class VideoPlayerTests {
 
     let s2 = VideoPlayerSettings(defaults: defaults)
     #expect(s2.browserBundleID == "com.google.Chrome")
-    #expect(s2.defaultQuality == .p1080)
+    #expect(s2.defaultQuality == .enhance)
     #expect(s2.skipSeconds == 15)
     #expect(s2.port == 8088)
     #expect(s2.theme == .light)
