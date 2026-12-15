@@ -310,7 +310,7 @@ enum Look {
       "Pick screen colors, measure pixels, and manage GitHub accounts, Docker, databases, Node, and Python.",
     "audio": "Switch audio output and input devices instantly, or combine multiple outputs.",
     "authenticator":
-      "Two-factor codes in your menu bar with QR scanning and Keychain storage.",
+      "Two-factor codes in your menu bar with QR scanning and encrypted storage.",
     "clipboard": "Searchable clipboard history. ⌥⌘V pastes from anywhere.",
     "launcher":
       "All your small apps in one place.",

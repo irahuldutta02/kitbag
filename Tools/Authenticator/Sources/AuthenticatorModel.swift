@@ -10,8 +10,8 @@ final class AuthenticatorModel: ObservableObject {
 
   @Published private(set) var entries: [AuthEntry] = []
   @Published private(set) var storageError: String?
-  /// True while the accounts haven't been read from the Keychain yet. After a reinstall macOS asks for
-  /// the Mac password on the first read, so that read waits until the user opens this tab and asks for it.
+  /// True while the accounts haven't been read yet. The first read after updating from a Keychain version
+  /// makes macOS ask for the Mac password (once, to move them out), so that read waits until the user opens this tab and asks for it.
   @Published private(set) var locked = false
   /// The account whose code was just copied (for the "Copied" badge).
   @Published private(set) var copiedID: UUID?
@@ -63,7 +63,7 @@ final class AuthenticatorModel: ObservableObject {
       hotKey.onPress = { [weak self] in self?.picker.toggle() }
       registerShortcut()
     }
-    // Reading the Keychain here would pop up a password prompt at launch (e.g. right after an update).
+    // Moving the accounts out of the Keychain here would pop up a password prompt at launch (e.g. right after an update).
     if readVault { unlock(interactive: true) } else { locked = true }
   }
 

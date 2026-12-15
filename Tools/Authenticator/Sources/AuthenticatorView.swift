@@ -206,7 +206,7 @@ private struct LockedState: View {
           .foregroundStyle(Color.accentColor)
       }
       Text("Your accounts are locked").font(.callout.weight(.semibold))
-      Text("Your accounts are safe in your Keychain. macOS needs your Mac password once to let this version of Kitbag read them. Choose Always Allow so it isn't asked again.")
+      Text("Your accounts are safe. Kitbag now keeps them in its own encrypted file, so macOS needs your Mac password one last time to move them out of the Keychain. Choose Always Allow. You won't be asked again after updates.")
         .font(.caption)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)

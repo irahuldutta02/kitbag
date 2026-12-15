@@ -60,7 +60,7 @@ Small apps in one searchable list.
 
 ### Everywhere
 
-- **Encrypted backup** of your settings and data, by hand or daily.
+- **Encrypted backup** of your settings and data, by hand or daily. Protect it with a password to restore on any Mac, or leave it Mac-only.
 - **Popups follow you** across desktops and full-screen apps.
 - **Adjustable transparency** for the menu and windows.
 
@@ -87,7 +87,14 @@ Kitbag asks only for what the tools you use need.
 
 ## Privacy
 
-Your data stays on your Mac. Authenticator secrets are kept in the Keychain, QR codes are read locally, and nothing from the camera is saved. Kitbag goes online for things such as update checks, speed tests and downloads you start. If you choose Claude to tidy dictation, the text is sent to Claude.
+Your data stays on your Mac. QR codes are read locally, and nothing from the camera is saved.
+
+Authenticator accounts and backup keys are kept in an encrypted file in `Application Support/Kitbag`, sealed with AES-256-GCM under a key tied to this Mac's hardware. That means:
+
+- Updating Kitbag never asks for your Mac password. Older versions stored these in the Keychain; the first time you open the Authenticator after updating, macOS asks once to move them out (choose **Always Allow**).
+- The file only opens on this Mac and is left out of Time Machine. To switch Macs, make a password-protected backup (or export your accounts) first, then restore it on the new one.
+
+Kitbag goes online for things such as update checks, speed tests and downloads you start. If you choose Claude to tidy dictation, the text is sent to Claude.
 
 ## Build from source
 

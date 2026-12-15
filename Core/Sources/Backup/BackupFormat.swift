@@ -37,7 +37,7 @@ public enum BackupError: LocalizedError {
 /// Two modes, both encrypted:
 /// - password: the key comes from the password with PBKDF2-HMAC-SHA256 (600,000 rounds, random salt).
 ///   Works on any Mac, and nobody can open it without the password, including us.
-/// - this Mac: a random key kept in this Mac's Keychain. Needs no password, but the file opens only here.
+/// - this Mac: a random key kept in this Mac's encrypted secrets file. Needs no password, but the file opens only here.
 public enum BackupFormat {
   public enum Mode: UInt8 { case device = 0, password = 1 }
 
@@ -117,7 +117,7 @@ public enum BackupFormat {
   }
 }
 
-/// The random key behind backups made without a password. It never leaves this Mac's Keychain.
+/// The random key behind backups made without a password. It never leaves this Mac's encrypted secrets file.
 enum DeviceKey {
   static func get(create: Bool, interactive: Bool = true) throws -> SymmetricKey? {
     let keychain = KitbagKeychain.shared

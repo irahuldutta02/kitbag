@@ -30,7 +30,7 @@ public struct UpdatesSection: View {
       VStack(alignment: .leading, spacing: 4) {
         if !updater.hasStableSignature {
           Text(
-            "This copy of Kitbag isn't signed with a stable certificate, so after an update macOS may ask you to allow Accessibility, Screen Recording and Keychain access again. Nothing is lost; just allow it when asked."
+            "This copy of Kitbag isn't signed with a stable certificate, so after an update macOS may ask you to allow Accessibility and Screen Recording access again. Nothing is lost; just allow it when asked."
           )
         }
       }

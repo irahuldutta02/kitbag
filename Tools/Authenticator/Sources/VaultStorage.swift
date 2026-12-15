@@ -1,7 +1,7 @@
 import Foundation
 import KitbagCore
 
-/// Where the accounts are kept. Production uses the Keychain; tests use a file.
+/// Where the accounts are kept. Production uses Kitbag's encrypted secrets file; tests use a plain file.
 protocol VaultStorage {
   func load() throws -> Data?
   /// `interactive: false` must never show a system password prompt: it throws `VaultLocked` instead.
@@ -16,8 +16,8 @@ extension VaultStorage {
   func save(_ data: Data, interactive: Bool) throws { try save(data) }
 }
 
-/// The Keychain item exists but macOS wants the user's password before handing it over
-/// (typical right after the app was reinstalled or updated).
+/// The old Keychain item still holds the accounts and macOS wants the user's password before handing
+/// it over (only until they have been moved into the encrypted file).
 struct VaultLocked: Error {}
 
 struct VaultError: LocalizedError {
@@ -25,8 +25,8 @@ struct VaultError: LocalizedError {
   var errorDescription: String? { message }
 }
 
-/// The accounts live in Kitbag's shared Keychain item (with the backup secrets), so macOS asks
-/// for the Mac password at most once per update for all of them.
+/// The accounts live in Kitbag's encrypted secrets file (with the backup secrets). Accounts still in the
+/// Keychain are moved there on first read.
 struct KeychainVault: VaultStorage {
   var keychain = KitbagKeychain.shared
 
