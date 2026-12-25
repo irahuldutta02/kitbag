@@ -9,12 +9,20 @@ import SwiftUI
 final class ToolPopups: NSObject, NSWindowDelegate {
   private let manager: ToolManager
   private var panels: [String: PopupPanel] = [:]
+  /// Set by the app: opens a standalone tool in a tab of a Kitbag window.
+  var openInApp: ((String) -> Void)?
 
   init(manager: ToolManager) {
     self.manager = manager
     super.init()
-    // Switching a tool off closes its window too.
-    manager.onToolDeactivated = { [weak self] id in self?.panels[id]?.close() }
+  }
+
+  func close(_ id: String) { panels[id]?.close() }
+
+  /// The pop-up closes first, so the camera or a clock isn't running twice.
+  private func moveToApp(_ id: String) {
+    panels[id]?.close()
+    openInApp?(id)
   }
 
   func open(_ id: String) {
@@ -30,7 +38,9 @@ final class ToolPopups: NSObject, NSWindowDelegate {
     let pin = PinState()
     // Measure the content on its own (no window, so no title bar inset), then freeze the size.
     let hostView = NSHostingView(
-      rootView: PopupChrome(descriptor: d, content: tool.makeMenuView(), pin: pin, width: Self.width(id)))
+      rootView: PopupChrome(
+        descriptor: d, content: tool.makeMenuView(), pin: pin, width: Self.width(id),
+        openInApp: d.standalone ? { [weak self] in self?.moveToApp(id) } : nil))
     let size = hostView.fittingSize
     hostView.sizingOptions = []
     let panel = PopupPanel(
@@ -105,8 +115,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
 
   private static func width(_ id: String) -> CGFloat {
     [
-      "dictation": 380, "calculator": 280, "speedtest": 340, "mirror": 328, "portmanager": 400,
-      "typingpractice": 720, "snippets": 460,
+      "dictation": 380, "calculator": 280, "speedtest": 340, "mirror": 328, "portmanager": 400, "snippets": 460,
     ][id] ?? 320
   }
 
@@ -133,6 +142,7 @@ private struct PopupChrome: View {
   let content: AnyView
   @ObservedObject var pin: PinState
   let width: CGFloat
+  let openInApp: (() -> Void)?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -173,8 +183,20 @@ private struct PopupChrome: View {
 
       content
         .padding(.horizontal, 14)
-        .padding(.bottom, 14)
+        .padding(.bottom, openInApp == nil ? 14 : 10)
         .padding(.top, 8)
+
+      if let openInApp {
+        Button(action: openInApp) {
+          Label("Open in app", systemImage: "macwindow")
+            .frame(maxWidth: .infinity)
+        }
+        .controlSize(.regular)
+        .focusable(false)
+        .help("Open in a tab of a Kitbag window")
+        .padding(.horizontal, 14)
+        .padding(.bottom, 14)
+      }
     }
     .frame(width: width, alignment: .top)
     .overlay(alignment: .top) {  // hairline under the header

@@ -20,7 +20,6 @@ struct TypingView: View {
     .focused($focused)
     .focusEffectDisabled()
     .onAppear { focused = true }
-    .onDisappear { model.restart() }  // a closed window must not keep a test running
     .onKeyPress(phases: [.down, .repeat]) { handle($0) }
   }
 

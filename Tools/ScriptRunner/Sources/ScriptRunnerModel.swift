@@ -86,6 +86,17 @@ final class ScriptRunnerModel: ObservableObject {
 
   /// Rereads the folder, and the open script if it changed elsewhere.
   func refresh() {
+    // Another tab or Settings may have chosen a different folder. A tab with a script still running
+    // keeps its folder until the script ends.
+    let chosen = Self.savedFolder(defaults)
+    if chosen.path != folder.path, runningCount == 0, save() {
+      killAll()
+      tabs = [:]
+      folder = chosen
+      notice = nil
+      search = ""
+      show(nil)
+    }
     scripts = ScriptLibrary.scan(folder)
     if let current = selected {
       if let match = scripts.first(where: { $0.id == current.id }) {

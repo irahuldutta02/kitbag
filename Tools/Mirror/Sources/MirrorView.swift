@@ -2,7 +2,7 @@
 import KitbagCore
 import SwiftUI
 
-/// The camera picture, filled into a fixed 4:3 frame so the window never changes size.
+/// The camera picture, filled into a 4:3 frame.
 private struct CameraPreview: NSViewRepresentable {
   let session: AVCaptureSession
   let flipped: Bool
@@ -36,6 +36,8 @@ private struct CameraPreview: NSViewRepresentable {
 
 struct MirrorView: View {
   @ObservedObject var model: MirrorModel
+  /// In a tab the picture grows with the window; the pop-up keeps one small size.
+  var fillsSpace = false
 
   var body: some View {
     VStack(spacing: 10) {
@@ -47,7 +49,8 @@ struct MirrorView: View {
         }
         overlay
       }
-      .frame(width: 300, height: 225)
+      .aspectRatio(4 / 3, contentMode: .fit)
+      .frame(width: fillsSpace ? nil : 300, height: fillsSpace ? nil : 225)
       .overlay(
         RoundedRectangle(cornerRadius: 12, style: .continuous)
           .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
@@ -66,6 +69,8 @@ struct MirrorView: View {
       }
       .frame(height: 20)
     }
+    .frame(maxWidth: fillsSpace ? 760 : 300)
+    .padding(fillsSpace ? 24 : 0)
     .onAppear { model.start() }
     .onDisappear { model.stop() }
   }

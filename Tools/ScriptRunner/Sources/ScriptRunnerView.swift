@@ -1,10 +1,9 @@
 import KitbagCore
 import SwiftUI
 
-/// The window: scripts on the left; the editor above the terminal on the right.
+/// The tab: scripts on the left; the editor above the terminal on the right.
 struct ScriptRunnerView: View {
   @ObservedObject var model: ScriptRunnerModel
-  @ObservedObject var pin: ScriptWindowState
 
   var body: some View {
     HSplitView {
@@ -61,7 +60,7 @@ struct ScriptRunnerView: View {
         } label: {
           Label("New", systemImage: "plus")
         }
-        .help("New script (⌘N)")
+        .help("New script (⇧⌘N)")
         Spacer()
         Button {
           model.refresh()
@@ -190,15 +189,9 @@ struct ScriptRunnerView: View {
         } label: {
           Label("Run in New Tab", systemImage: "plus.rectangle.on.rectangle")
         }
-        .help("Run another copy in its own terminal tab (⌘T)")
+        .help("Run another copy in its own terminal tab (⇧⌘T)")
         .fixedSize()  // in a narrow window the name and arguments give way, not the button
       }
-      Button {
-        pin.pinned.toggle()
-      } label: {
-        Image(systemName: pin.pinned ? "pin.fill" : "pin")
-      }
-      .help(pin.pinned ? "Pinned on top. Click to unpin" : "Pin on top")
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
@@ -246,7 +239,7 @@ struct ScriptRunnerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Run in a new tab (⌘T)")
+        .help("Run in a new tab (⇧⌘T)")
         .accessibilityLabel("Run in New Tab")
       }
       .padding(.horizontal, 8)

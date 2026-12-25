@@ -28,6 +28,8 @@ public protocol KitbagTool: AnyObject {
   func switchedOnByUser()
   /// For tools whose descriptor sets `ownsWindow`: show (or bring forward) that window.
   func openWindow()
+  /// For tools whose descriptor sets `standalone`: a new copy of the app, for one tab.
+  func makeAppTab() -> (any AppTab)?
   /// What this tool adds to a Kitbag backup, beyond its settings.
   var backupSections: [BackupSection] { get }
 }
@@ -122,6 +124,7 @@ extension KitbagTool {
   public func receiveToolSwitches(_ switches: [ToolSwitch]) {}
   public func switchedOnByUser() {}
   public func openWindow() {}
+  public func makeAppTab() -> (any AppTab)? { nil }
   public var backupSections: [BackupSection] { [] }
   public func menuVisibilityChanged(_ visible: Bool) {}
   public func makeSettingsView() -> AnyView? { nil }
@@ -153,6 +156,8 @@ public struct ToolDescriptor: Identifiable {
   /// True if opening the popup shows the tool's own window (`openWindow`) instead of the standard
   /// small panel around its menu view.
   public let ownsWindow: Bool
+  /// True for apps that open as a tab of a Kitbag window (`makeAppTab`) rather than a pop-up.
+  public let standalone: Bool
   /// Shown on the Apps row while the tool is on, in place of its description.
   public let rowDetail: (@MainActor () -> AnyView)?
   /// An extra control on the Apps row, shown whether the tool is on or off.
@@ -164,6 +169,7 @@ public struct ToolDescriptor: Identifiable {
     customIcon: (@MainActor () -> AnyView)? = nil, requiresApp: String? = nil, brewCask: String? = nil,
     showsTab: Bool = true, showsMenuTab: Bool = true, listedInApps: Bool = false,
     appsCategory: String? = nil, popsOut: Bool = false, ownsWindow: Bool = false,
+    standalone: Bool = false,
     rowDetail: (@MainActor () -> AnyView)? = nil, rowAccessory: ToolRowAccessory? = nil,
     make: @escaping @MainActor () -> any KitbagTool
   ) {
@@ -176,6 +182,7 @@ public struct ToolDescriptor: Identifiable {
     self.appsCategory = appsCategory
     self.popsOut = popsOut
     self.ownsWindow = ownsWindow
+    self.standalone = standalone
     self.rowDetail = rowDetail
     self.rowAccessory = rowAccessory
     self.id = id

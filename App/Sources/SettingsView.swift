@@ -6,7 +6,7 @@ import SwiftUI
   @Published var page = "fileshelf"
 }
 
-/// The Kitbag window: a floating glass sidebar of grouped tools plus Settings, and one page per
+/// The Settings tab of a Kitbag window: a floating glass sidebar of grouped tools plus Settings, and one page per
 /// tool with a header, its on/off switch and its options. The terminal is a drawer (⌘J).
 struct SettingsView: View {
   @ObservedObject var manager: ToolManager
@@ -50,7 +50,6 @@ struct SettingsView: View {
         .keyboardShortcut("j", modifiers: .command)
         .opacity(0)
     }
-    .ignoresSafeArea()
     .frame(minWidth: 820, minHeight: 560)
   }
 
@@ -90,8 +89,6 @@ struct SettingsView: View {
 
   private var sidebar: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Spacer().frame(height: 38)  // room for the traffic-light window buttons
-
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
           sectionHeader("Tools")
@@ -224,7 +221,6 @@ struct SettingsView: View {
 
   private var detail: some View {
     VStack(spacing: 0) {
-      Spacer().frame(height: 36)  // title bar area; each page has its own header card
       if Self.appPageIDs.contains(nav.page) { appsBar }
       Form {
         if nav.page == "general" {
@@ -316,7 +312,7 @@ enum Look {
       "All your small apps in one place.",
     "apps":
       "Quick on/off switches for Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
-    "mirror": "See yourself in a small pinned window.",
+    "mirror": "See yourself in a small window, or in a tab of a Kitbag window.",
     "portmanager": "See what is listening on your ports, group them, and stop a port or a whole group.",
     "calculator":
       "A quick calculator.",

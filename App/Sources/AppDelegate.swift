@@ -8,9 +8,7 @@ import ScriptRunner
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate,
-  NSToolbarDelegate
-{
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   let manager = ToolManager(descriptors: AllTools.descriptors)
   private var statusItem: NSStatusItem!
   private let popover = NSPopover()
@@ -23,12 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
   private var panelScreenFrame: NSRect = .zero
   /// Set while the panel hangs from the cursor rather than the menu bar icon.
   private let state = PopoverState()
-  private let settingsNav = SettingsNav()
-  private var settingsWindow: NSWindow?
   private var sizeObservation: NSKeyValueObservation?
   private var appearanceObservation: NSKeyValueObservation?
   private var outsideClickMonitor: Any?
   private lazy var popups = ToolPopups(manager: manager)
+  private lazy var workspace = Workspace(manager: manager)
 
   private var isMenuShown: Bool { popover.isShown || (floatingPanel?.isVisible ?? false) }
 
@@ -42,6 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       return ["tools enabled: \(on.isEmpty ? "none" : on)"]
     }
     manager.bootstrap()
+    popups.openInApp = { [weak self] id in self?.workspace.openApp(id) }
+    // Switching a tool off closes its pop-up window and its tabs.
+    manager.onToolDeactivated = { [weak self] id in
+      self?.popups.close(id)
+      self?.workspace.closeTabs(of: id)
+    }
     LauncherLayout.shared.onHide = { [weak self] id in self?.manager.setEnabled(id, false) }
     LauncherLayout.shared.onShow = { [weak self] id in
       if LauncherLayout.catalog.contains(where: { $0.id == id && $0.alwaysOn }) {
@@ -101,7 +104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
       MainActor.assumeIsolated {
         guard let self, let id else { return }
         self.closeMenu()
-        self.popups.open(id)
+        let d = self.manager.descriptors.first { $0.id == id }
+        // An app already open in a tab is gone to; otherwise it opens as a pop-up if it has one.
+        if d?.standalone == true, self.workspace.isOpen(id) || d?.popsOut == false {
+          self.workspace.openApp(id)
+        } else {
+          self.popups.open(id)
+        }
       }
     }
     NotificationCenter.default.addObserver(forName: .kitbagStopTool, object: nil, queue: .main) {
@@ -423,77 +432,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     DispatchQueue.main.async { [weak self] in self?.openSettings(page: "welcome") }
   }
 
-  // MARK: Settings window (created on demand, released on close)
+  // MARK: Kitbag windows (tabs holding Settings and the standalone apps)
 
-  private func openSettings(page: String? = nil) {
-    if let page {
-      settingsNav.page = page
-    }
-    if settingsWindow == nil {
-      let w = NSWindow(
-        contentViewController: NSHostingController(
-          rootView: SettingsView(manager: manager, nav: settingsNav)))
-      w.title = "Kitbag"
-      // Modern macOS look: content runs under a transparent title bar, like System Settings.
-      w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-      w.titlebarAppearsTransparent = true
-      w.titleVisibility = .hidden
-      w.isOpaque = false  // lets the window's frosted backdrop show the desktop
-      w.backgroundColor = .clear
-      w.isMovableByWindowBackground = true
-      // No native full screen: it hides the window buttons. The green button zooms the window instead.
-      w.collectionBehavior.insert(.fullScreenNone)
-      w.collectionBehavior.insert(.moveToActiveSpace)  // opens where you are, not on another desktop
-      let toolbar = NSToolbar(identifier: "KitbagToolbar")
-      toolbar.delegate = self
-      toolbar.displayMode = .iconOnly
-      w.toolbar = toolbar
-      w.toolbarStyle = .unified
-      w.titlebarSeparatorStyle = .none
-      w.setContentSize(NSSize(width: 900, height: 620))
-      w.center()  // first-run position; a saved position (restored below) wins
-      w.setFrameAutosaveName("KitbagWindow2")
-      w.isReleasedWhenClosed = false
-      w.animationBehavior = .none
-      w.delegate = self
-      settingsWindow = w
-    }
-    DockPreference.shared.apply(windowOpen: true)  // show in the Dock while the app window is open
-    NSApp.dockTile.contentView = nil  // use the app's own icon, same as in Applications
-    NSApp.dockTile.display()
-    NSApp.activate(ignoringOtherApps: true)
-    settingsWindow?.makeKeyAndOrderFront(nil)
-  }
+  private func openSettings(page: String? = nil) { workspace.openSettings(page: page) }
 
-  /// Dock icon click or reopening from Finder opens the app window.
+  /// Dock icon click or reopening from Finder brings back the Kitbag window.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
-    openSettings()
+    workspace.reopen()
     return false
-  }
-
-  // MARK: Toolbar: empty; it only gives the taller title bar so the window buttons sit in the sidebar.
-
-  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.flexibleSpace]
-  }
-
-  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.flexibleSpace]
-  }
-
-  func toolbar(
-    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-    willBeInsertedIntoToolbar flag: Bool
-  ) -> NSToolbarItem? { nil }
-
-  func windowWillClose(_ notification: Notification) {
-    settingsWindow?.contentViewController = nil
-    settingsWindow = nil
-    appearanceObservation = nil
-    NSApp.dockTile.contentView = nil
-    NSApp.dockTile.display()
-    DockPreference.shared.apply(windowOpen: false)  // back to menu-bar only, unless kept in the Dock
   }
 }
 

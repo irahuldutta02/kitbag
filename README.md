@@ -58,6 +58,17 @@ Small apps in one searchable list.
 | **Typing Practice** | Timed tests with speed, accuracy and best score. |
 | **Clean Keyboard** | Lock the keys while you wipe them. |
 
+### Tabs and windows
+
+Script Runner, Typing Practice and Settings open in tabs of a Kitbag window, which works like a browser. Mirror opens as a small pop-up, with **Open in app** to move it into a tab. The window opens full screen, and later apps join it as tabs; choosing an app that is already open takes you to it. Press **+** to pick an app for a new tab, open the same app more than once, or right-click a tab to move it to its own window.
+
+| Keys | Action |
+|:--|:--|
+| `⌘ T` / `⌘ N` | New tab / new window |
+| `⌘ W` | Close the tab |
+| `⌘ 1`–`⌘ 9` | Go to a tab |
+| `⇧ ⌘ T` / `⇧ ⌘ N` | In Script Runner: run in a new terminal tab / new script |
+
 ### Everywhere
 
 - **Encrypted backup** of your settings and data, by hand or daily. Protect it with a password to restore on any Mac, or leave it Mac-only.
