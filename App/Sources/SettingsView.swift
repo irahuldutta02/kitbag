@@ -189,34 +189,49 @@ struct SettingsView: View {
 
   // MARK: Detail
 
-  /// Above each app's page: a menu to jump to another app, and a way back to the list.
+  /// Above each app's page: back to the list, then the app's name, which opens a menu of the others.
   private var appsBar: some View {
-    HStack(spacing: 10) {
+    let current = layout.all.first { $0.id == nav.page }
+    return HStack(spacing: 6) {
+      Button { nav.page = "launcher" } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+          Text("Apps").font(.callout.weight(.medium))
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 28)
+        .contentShape(Capsule())
+        .capsuleHoverHighlight()
+        .background(Color.primary.opacity(0.08), in: Capsule())
+      }
+      .buttonStyle(.plain)
+      .help("Back to all apps")
+
       Menu {
-        Button("All apps") { nav.page = "launcher" }
-        Divider()
         ForEach(layout.all.filter(\.hasSettings)) { app in
           Button { nav.page = app.id } label: { Label { Text(app.name) } icon: { Image(systemName: app.symbol) } }
         }
       } label: {
-        Image(systemName: "line.3.horizontal")
-          .font(.system(size: 13, weight: .medium))
-          .frame(width: 26, height: 22)
+        HStack(spacing: 5) {
+          Text(current?.name ?? "").font(.callout.weight(.medium))
+          Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 28)
+        .contentShape(Capsule())
+        .capsuleHoverHighlight()
+        .background(Color.primary.opacity(0.08), in: Capsule())
       }
-      .menuStyle(.borderlessButton)
+      .menuStyle(.button)
+      .buttonStyle(.plain)
       .menuIndicator(.hidden)
       .fixedSize()
-      .help("Jump to an app's settings")
-
-      Button { nav.page = "launcher" } label: {
-        Label("Apps", systemImage: "chevron.left").font(.callout.weight(.medium))
-      }
-      .buttonStyle(.plain)
-      .foregroundStyle(Color.accentColor)
+      .help("Switch to another app's settings")
       Spacer()
     }
-    .padding(.horizontal, 28)
-    .padding(.bottom, 2)
+    .padding(.horizontal, 20)
+    .padding(.top, 10)
+    .padding(.bottom, 4)
   }
 
   private var detail: some View {
@@ -252,7 +267,7 @@ struct SettingsView: View {
           }
           // Every small app is listed here, with its Settings button.
           if d.id == "launcher" {
-            AppsArranger(layout: layout, nav: nav)
+            AppsArranger(layout: layout, nav: nav, manager: manager)
           }
         }
       }
@@ -323,7 +338,7 @@ enum Look {
     "scriptrunner":
       "Edit and run your own Python and JavaScript files in a real terminal.",
     "dictation":
-      "Hold a key, speak, and have your words transcribed, cleaned up, and pasted where you type.",
+      "Speak and have your words cleaned up and pasted where you type, or ask for a draft, rewrite or reply.",
     "videoplayer":
       "Play local MKV, MP4, and HEVC videos in your chosen browser with audio tracks, subtitles, and hardware upscaling.",
   ]
@@ -369,13 +384,13 @@ private struct ToolPage: View {
   @ObservedObject private var layout = LauncherLayout.shared
 
   private var available: Bool { manager.isAvailable(descriptor) }
-  /// One of the small apps: its switch means "show it in the Apps tab". Hiding it also stops its
+  /// One of the small apps: its switch means "show it in the Apps tab" (see `appSwitch` for the exception). Hiding it also stops its
   /// service; switching it back on only shows it again. The service is started from the Apps tab.
   private var isSmallApp: Bool { LauncherLayout.appIDs.contains(descriptor.id) }
 
   var body: some View {
     if addOn { addOnSection } else { header }
-    if !addOn, available, isSmallApp ? layout.isVisible(descriptor.id) : manager.isEnabled(descriptor.id),
+    if !addOn, available, enabled.wrappedValue,
       let tool = settingsTool, let settings = tool.makeSettingsView()
     {
       if Look.ownSections.contains(descriptor.id) {
@@ -392,7 +407,10 @@ private struct ToolPage: View {
 
   /// The running tool, or for a small app that is off, one that only serves its settings.
   private var settingsTool: (any KitbagTool)? {
-    if let tool = manager.active[descriptor.id] { return tool }
+    if let tool = manager.active[descriptor.id] {
+      idle.drop()  // it read the settings before this one could change them
+      return tool
+    }
     return isSmallApp ? idle.tool(for: descriptor) : nil
   }
 
@@ -442,10 +460,7 @@ private struct ToolPage: View {
   }
 
   private var enabled: Binding<Bool> {
-    if isSmallApp {
-      return Binding(
-        get: { layout.isVisible(descriptor.id) }, set: { layout.setVisible(descriptor.id, $0) })
-    }
+    if isSmallApp { return manager.appSwitch(descriptor.id, layout) }
     return Binding(
       get: { manager.isEnabled(descriptor.id) },
       set: { manager.setEnabled(descriptor.id, $0) })
@@ -565,6 +580,12 @@ private struct ToolPage: View {
     tool.startForSettings()
     made = tool
     return tool
+  }
+
+  func drop() {
+    guard let tool = made else { return }
+    made = nil
+    Task { @MainActor in tool.stop() }
   }
 
   deinit {

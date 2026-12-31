@@ -4,13 +4,35 @@ import ApplicationServices
 /// Types the text into whatever app is in front by pasting it, then puts the old clipboard back.
 @MainActor
 enum Paster {
+  typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
+
+  /// What is on the clipboard now. Items whose data can't be read (promised, not delivered) are
+  /// dropped, not restored as empty entries.
+  static func snapshot() -> Snapshot {
+    (NSPasteboard.general.pasteboardItems ?? []).map { item in
+      item.types.compactMap { t in item.data(forType: t).map { (t, $0) } }
+    }.filter { !$0.isEmpty }
+  }
+
+  /// Puts a snapshot back.
+  static func restore(_ saved: Snapshot) {
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    guard !saved.isEmpty else { return }  // nothing was there before: don't leave ours behind
+    let items = saved.map { types -> NSPasteboardItem in
+      let item = NSPasteboardItem()
+      for (t, d) in types { item.setData(d, forType: t) }
+      return item
+    }
+    // Putting the old contents back isn't a new copy; keep clipboard histories from recording it again.
+    items.first?.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+    pb.writeObjects(items)
+  }
+
   /// Returns true if it was pasted. Without Accessibility access the text stays on the clipboard instead.
   static func paste(_ text: String) -> Bool {
     let pb = NSPasteboard.general
-    // Items whose data can't be read (promised, not delivered) are dropped, not restored as empty entries.
-    let saved: [[(NSPasteboard.PasteboardType, Data)]] = (pb.pasteboardItems ?? []).map { item in
-      item.types.compactMap { t in item.data(forType: t).map { (t, $0) } }
-    }.filter { !$0.isEmpty }
+    let saved = snapshot()
     pb.clearContents()
     pb.setString(text, forType: .string)
     // Marks this as a passing copy, so clipboard histories (Kitbag's own included) don't keep it.
@@ -26,16 +48,7 @@ enum Paster {
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
       guard pb.changeCount == ours else { return }  // something else was copied meanwhile: leave it
-      pb.clearContents()
-      guard !saved.isEmpty else { return }  // nothing was there before: don't leave the dictation behind
-      let items = saved.map { types -> NSPasteboardItem in
-        let item = NSPasteboardItem()
-        for (t, d) in types { item.setData(d, forType: t) }
-        return item
-      }
-      // Putting the old contents back isn't a new copy; keep clipboard histories from recording it again.
-      items.first?.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
-      pb.writeObjects(items)
+      restore(saved)
     }
     return true
   }

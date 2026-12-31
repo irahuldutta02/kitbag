@@ -26,11 +26,11 @@ public enum Permission: String, CaseIterable, Identifiable {
     switch self {
     case .accessibility:
       return "Paste dictated text and clipboard items where you type, lock the keyboard while you clean it, expand your snippets, and keep companion app windows out of the way."
-    case .inputMonitoring: return "Hear the Globe (fn) key for Dictation, even when another app is in front."
+    case .inputMonitoring: return "Hear the Globe (fn) key for Dictation and the Help Me Write keys, even when another app is in front."
     case .microphone: return "Dictation listens to your voice while you speak."
     case .speechRecognition: return "Dictation turns your speech into text with Apple's speech engine."
     case .camera: return "Mirror shows you in a small window, and Authenticator reads QR codes you hold up."
-    case .screenRecording: return "Authenticator reads a QR code that is showing on your screen."
+    case .screenRecording: return "Help Me Write reads the window you are writing in, and Authenticator reads a QR code on your screen."
     }
   }
 

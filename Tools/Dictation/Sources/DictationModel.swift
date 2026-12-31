@@ -20,11 +20,17 @@ final class DictationModel: ObservableObject {
   /// True while a run started from the settings test box is in progress.
   @Published private(set) var testing = false
   private var testSink: ((String) -> Void)?
+  /// Set while Help Me Write is using the microphone: the words go to it untouched, and it shows
+  /// the recording itself instead of the pill.
+  private var instructionSink: ((Result<String, StartError>) -> Void)?
+  private lazy var helpMeWrite = HelpMeWriteController(model: self)
 
   lazy var local = LocalSetup(settings: settings)
   let claude = ClaudeSetup()
   private let appleCapture = SpeechCapture()
   private let whisper = WhisperCapture()
+  private let tinyCapture = TinyASRCapture()
+  let tiny = TinyASRSetup()
   let speechAssets = AppleSpeechAssets()
   /// An `AnalyzerCapture` once one has been needed; stored untyped because it needs macOS 26.
   private var analyzer: (any Recorder)?
@@ -48,6 +54,9 @@ final class DictationModel: ObservableObject {
   private var bag = Set<AnyCancellable>()
   private var starting = false
   private var hideTask: Task<Void, Never>?
+  private var speakingToWrite: Bool { instructionSink != nil }
+  /// Loudness of the microphone, for whoever draws the waveform.
+  var levels: OverlayState { overlay.state }
   private var listeningSince: Date?
   /// False for a model that only serves the Settings page: it must not grab global shortcuts or listen for the Globe key.
   private(set) var started = false
@@ -57,6 +66,7 @@ final class DictationModel: ObservableObject {
     escKey.onPress = { [weak self] in self?.cancel() }
     appleCapture.onLevel = { [weak self] in self?.overlay.state.push($0) }
     whisper.onLevel = { [weak self] in self?.overlay.state.push($0) }
+    tinyCapture.onLevel = { [weak self] in self?.overlay.state.push($0) }
   }
 
   // MARK: Lifecycle
@@ -75,10 +85,12 @@ final class DictationModel: ObservableObject {
       throw StartError(
         errorDescription: String(localized: "\(settings.shortcut.display) is used by another app. Pick a different shortcut."))
     }
+    helpMeWrite.start()
   }
 
   func stop() {
     started = false
+    helpMeWrite.stop()
     cancel()
     silencer.restore()
     hotKey.unregister()
@@ -117,6 +129,7 @@ final class DictationModel: ObservableObject {
 
   /// The lock shortcut as a key combination: switches dictation on (staying on) or off.
   private func lockToggle() {
+    if speakingToWrite { return }
     fnTriggered = false
     switch phase {
     case .idle:
@@ -131,6 +144,7 @@ final class DictationModel: ObservableObject {
   /// Frees the shortcut while the person is choosing a new one.
   func pauseHotKey(_ paused: Bool) {
     guard started else { return }
+    helpMeWrite.pause(paused)
     if paused {
       hotKey.unregister()
       lockKey.unregister()
@@ -144,7 +158,10 @@ final class DictationModel: ObservableObject {
     claude.refresh()
     local.refresh()
     let granted = AXIsProcessTrusted()
-    if granted && !accessibilityGranted { _ = registerHotKey() }  // the Globe key can be heard now
+    if granted && !accessibilityGranted {  // the keys can be heard now
+      _ = registerHotKey()
+      helpMeWrite.pause(false)
+    }
     accessibilityGranted = granted
   }
 
@@ -153,6 +170,7 @@ final class DictationModel: ObservableObject {
   // MARK: Globe (fn) key: hold to speak, or double click to start and double click to stop
 
   private func fnDown() {
+    if speakingToWrite { return }
     let now = Date()
     fnDownAt = now
     if locked {  // second click of the stop
@@ -171,6 +189,7 @@ final class DictationModel: ObservableObject {
   }
 
   private func fnUp() {
+    if speakingToWrite { return }
     guard let down = fnDownAt else { return }
     fnDownAt = nil
     let now = Date()
@@ -198,6 +217,7 @@ final class DictationModel: ObservableObject {
   }
 
   private func stopSilently() {
+    if speakingToWrite { return }  // a stray Globe tap is not Help Me Write's business
     if starting {
       abortStart = true
     } else if phase == .listening {
@@ -223,7 +243,33 @@ final class DictationModel: ObservableObject {
     testing = false
   }
 
+  // MARK: Listening for Help Me Write
+
+  /// Records an instruction. False when the microphone is busy. `done` is called once, with the words
+  /// or the reason there are none, unless `cancelInstruction()` is called first.
+  func beginInstruction(_ done: @escaping (Result<String, StartError>) -> Void) -> Bool {
+    guard phase == .idle, !starting else { return false }
+    instructionSink = done
+    abortStart = false
+    stopAfterStart = false
+    fnTriggered = false
+    begin()
+    return true
+  }
+
+  func finishInstruction() {
+    guard speakingToWrite else { return }
+    if phase == .listening { finish() } else if starting { stopAfterStart = true }
+  }
+
+  func cancelInstruction() {
+    guard speakingToWrite else { return }
+    instructionSink = nil
+    cancel()
+  }
+
   func toggle() {
+    if speakingToWrite { return }  // the microphone is Help Me Write's until it is done
     fnTriggered = false
     switch phase {
     case .idle: begin()
@@ -244,11 +290,20 @@ final class DictationModel: ObservableObject {
           locked = false
           stopAfterStart = false
           endTest()
+          // A sink still here means it never started and nothing said why.
+          if phase == .idle, let sink = instructionSink {
+            instructionSink = nil
+            sink(.failure(StartError(errorDescription: nil)))
+          }
         }
       }
       local.refresh()
       let useWhisper = settings.engine == "whisper"
       let useAnalyzer = settings.engine == "analyzer"
+      let useTiny = settings.engine == "tinyasr"
+      if useTiny && !settings.tinyLanguages.contains(where: { TinyASRSetup.isReady(language: $0) }) {
+        return flash(String(localized: "Download the TinyASR model in Dictation settings first"), error: true)
+      }
       if useWhisper && (local.whisperBinary == nil || !local.whisperModelReady) {
         return flash(String(localized: "Set up Whisper in Dictation settings first"), error: true)
       }
@@ -259,7 +314,7 @@ final class DictationModel: ObservableObject {
         }
       }
       // Only the classic recognizer needs the Speech Recognition permission.
-      guard await ensurePermissions(speech: !useWhisper && !useAnalyzer) else { return }
+      guard await ensurePermissions(speech: !useWhisper && !useAnalyzer && !useTiny) else { return }
       if abortStart {
         abortStart = false
         return
@@ -272,6 +327,8 @@ final class DictationModel: ObservableObject {
           whisper.modelPath = LocalSetup.whisperModelURL(settings.whisperModel).path
           whisper.allowed = settings.allowedLanguages
           recorder = whisper
+        } else if useTiny {
+          recorder = tinyCapture
         } else if useAnalyzer, #available(macOS 26, *) {
           let capture = analyzer ?? AnalyzerCapture()
           capture.onLevel = { [state = overlay.state] in state.push($0) }
@@ -280,10 +337,16 @@ final class DictationModel: ObservableObject {
         } else {
           recorder = appleCapture
         }
-        try recorder.start(language: useWhisper ? settings.whisperLanguage : settings.language)
+        try recorder.start(
+          language: useWhisper ? settings.whisperLanguage : useTiny ? settings.tinyLanguages.joined(separator: ",") : settings.language)
         phase = .listening
         listeningSince = Date()
-        if fnTriggered {  // a quick tap shouldn't flash the pill
+        if !speakingToWrite, settings.provider == "claude", let setup = cleanupSetup {
+          starter.prepare(setup)  // gets going while the person talks
+        }
+        if speakingToWrite {
+          overlay.hide()  // Help Me Write draws its own waveform; drop any old notice
+        } else if fnTriggered {  // a quick tap shouldn't flash the pill
           Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             if phase == .listening { overlay.show() }
@@ -303,8 +366,27 @@ final class DictationModel: ObservableObject {
     }
   }
 
+  private func finishForHelpMeWrite(_ sink: @escaping (Result<String, StartError>) -> Void) {
+    phase = .processing
+    listeningSince = nil
+    processing = Task {
+      defer { if !Task.isCancelled { processing = nil; escKey.unregister() } }
+      let raw = await recorder.stop()
+      if Task.isCancelled { return }
+      silencer.restore()
+      phase = .idle
+      instructionSink = nil
+      var problem = String(localized: "Didn't catch that")
+      if let failure = recorder.failure {
+        problem = failure.localizedDescription
+      }
+      sink(raw.isEmpty ? .failure(StartError(errorDescription: problem)) : .success(raw))
+    }
+  }
+
   private func finish() {
     locked = false
+    if let sink = instructionSink { return finishForHelpMeWrite(sink) }
     let sink = testSink
     endTest()
     phase = .processing
@@ -314,14 +396,14 @@ final class DictationModel: ObservableObject {
     let spoke = listeningSince.map { Date().timeIntervalSince($0) } ?? 0
     listeningSince = nil
     processing = Task {
-      defer { if !Task.isCancelled { processing = nil; escKey.unregister() } }
+      defer { if !Task.isCancelled { processing = nil; escKey.unregister(); starter.drop() } }
       let raw = await recorder.stop()
       if Task.isCancelled { return }
       silencer.restore()  // recording is over: bring the sound back before the slow clean-up
       guard !raw.isEmpty else {
         phase = .idle
         var problem = String(localized: "Didn't catch that")
-        if #available(macOS 26, *), let failure = (recorder as? AnalyzerCapture)?.failure {
+        if let failure = recorder.failure {
           problem = failure.localizedDescription
         }
         return flash(problem, error: true)
@@ -333,10 +415,9 @@ final class DictationModel: ObservableObject {
       let prompt = settings.effectivePrompt
       switch settings.provider {
       case "claude":
-        if let cli = ClaudeCLI.locate() {
+        if let setup = cleanupSetup {
           do {
-            let r = try await ClaudeCLI.refine(
-              raw, model: settings.model, effort: settings.effort, prompt: prompt, cli: cli)
+            let r = try await ClaudeCLI.refine(raw, setup: setup, starter: starter)
             text = r.text
             usage = r.usage
             usedModel = settings.model
@@ -394,7 +475,21 @@ final class DictationModel: ObservableObject {
     }
   }
 
+  /// Claude Code, started early for the clean-up of what is being said.
+  private let starter = ClaudeStarter()
+  private var cleanupSetup: ClaudeSession.Setup? {
+    claude.setup(model: settings.model, effort: settings.effort, prompt: settings.effectivePrompt)
+  }
+
   private func cancel() {
+    starter.drop()
+    // Esc while Help Me Write records: tell it, so its window goes too.
+    if let sink = instructionSink {
+      instructionSink = nil
+      cancel()
+      sink(.failure(StartError(errorDescription: nil)))
+      return
+    }
     locked = false
     if phase == .processing {  // esc while it is being processed: drop it, paste nothing
       processing?.cancel()
@@ -420,7 +515,14 @@ final class DictationModel: ObservableObject {
     endTest()
   }
 
+  /// A short message in the pill, for Help Me Write once its window has closed.
+  func showNotice(_ text: String) { flash(text, error: true) }
+
   private func flash(_ text: String, error: Bool) {
+    if let sink = instructionSink {
+      instructionSink = nil
+      return sink(.failure(StartError(errorDescription: text)))
+    }
     overlay.state.mode = .message(text, error: error)
     overlay.show()
     hideTask?.cancel()

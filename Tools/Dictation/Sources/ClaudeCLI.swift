@@ -117,91 +117,30 @@ enum ClaudeCLI {
   }
 
   struct Refined {
-    let text: String
+    var text: String
     let usage: Usage
   }
 
   /// Sends the transcript through the chosen model and returns the cleaned text and what it used.
-  static func refine(
-    _ text: String, model: String, effort: String, prompt: String = ClaudeCLI.instructions, cli: String
+  @MainActor static func refine(
+    _ text: String, setup: ClaudeSession.Setup, starter: ClaudeStarter
   ) async throws -> Refined {
-    let box = ProcessBox()
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { cont in
-      DispatchQueue.global().async {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: cli)
-        let effortArgs = effort.isEmpty ? [] : ["--effort", effort]
-        p.arguments = effortArgs + [
-          "-p", "--output-format", "json", "--model", model, "--tools", "", "--disable-slash-commands",
-          "--setting-sources", "", "--no-session-persistence",
-          "--system-prompt", prompt,
-        ]
-        p.currentDirectoryURL = FileManager.default.temporaryDirectory  // no project files or CLAUDE.md
-        p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-        let input = Pipe(), output = Pipe(), errors = Pipe()
-        p.standardInput = input
-        p.standardOutput = output
-        p.standardError = errors
-        let launched: Bool
-        do { launched = try box.launch(p) } catch {
-          return cont.resume(throwing: RefineError.failed(String(localized: "Couldn't start Claude Code.")))
-        }
-        // Cancelled before it even started: don't run it at all.
-        guard launched else { return cont.resume(throwing: CancellationError()) }
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: killer)
-        // If claude exits early the pipe breaks; that must come back as an error here, not a signal.
-        signal(SIGPIPE, SIG_IGN)
-        do { try input.fileHandleForWriting.write(contentsOf: Data("<transcript>\(text)</transcript>".utf8)) } catch {}
-        try? input.fileHandleForWriting.close()
-        // Read both streams at the same time; reading one to the end first deadlocks if the other fills up.
-        final class Collected: @unchecked Sendable { var data = Data() }
-        let errBox = Collected()
-        let errDone = DispatchGroup()
-        errDone.enter()
-        DispatchQueue.global().async {
-          errBox.data = errors.fileHandleForReading.readDataToEndOfFile()
-          errDone.leave()
-        }
-        let out = output.fileHandleForReading.readDataToEndOfFile()
-        errDone.wait()
-        let err = errBox.data
-        p.waitUntilExit()
-        killer.cancel()
-        if p.terminationStatus == 0, let r = parse(out), !r.text.isEmpty { return cont.resume(returning: r) }
-        let reason = String(decoding: err, as: UTF8.self).split(separator: "\n").last.map(String.init)
-        cont.resume(throwing: RefineError.failed(reason ?? String(localized: "Claude Code didn't answer.")))
-      }
-      }
-    } onCancel: { box.terminate() }
+    let message = try ClaudeSession.message([["type": "text", "text": "<transcript>\(text)</transcript>"]])
+    var answer = try result(await starter.ask(setup, message, timeout: 45))
+    answer.text = clean(answer.text)
+    guard !answer.text.isEmpty else { throw RefineError.failed(String(localized: "Claude Code didn't answer.")) }
+    return answer
   }
 
-  /// Lets a cancelled task stop the program it started.
-  private final class ProcessBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-    /// Starts the process unless the task was already cancelled. Returns false in that case.
-    func launch(_ p: Process) throws -> Bool {
-      lock.lock(); defer { lock.unlock() }
-      if cancelled { return false }
-      try p.run()
-      process = p
-      return true
+  /// Reads Claude Code's final line: the answer plus token counts and cost.
+  static func result(_ line: Data) throws -> Refined {
+    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+      let text = obj["result"] as? String, obj["is_error"] as? Bool != true
+    else {
+      let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+      let reason = obj?["result"] as? String ?? ""
+      throw RefineError.failed(reason.isEmpty ? String(localized: "Claude Code didn't answer.") : reason)
     }
-    func terminate() {
-      lock.lock(); defer { lock.unlock() }
-      cancelled = true
-      if let p = process, p.isRunning { p.terminate() }
-    }
-  }
-
-  /// Reads `claude -p --output-format json`: the answer plus token counts and cost.
-  static func parse(_ data: Data) -> Refined? {
-    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      obj["is_error"] as? Bool != true, let result = obj["result"] as? String
-    else { return nil }
     var u = Usage()
     if let usage = obj["usage"] as? [String: Any] {
       let n = { (k: String) in (usage[k] as? NSNumber)?.intValue ?? 0 }
@@ -210,7 +149,7 @@ enum ClaudeCLI {
       u.outputTokens = n("output_tokens")
     }
     u.cost = (obj["total_cost_usd"] as? NSNumber)?.doubleValue ?? 0
-    return Refined(text: clean(result), usage: u)
+    return Refined(text: text, usage: u)
   }
 
   /// Trims whitespace and one pair of quotes the model may have wrapped around its answer.

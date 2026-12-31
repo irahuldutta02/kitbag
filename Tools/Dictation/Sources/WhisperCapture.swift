@@ -9,6 +9,12 @@ protocol Recorder: AnyObject {
   func start(language: String) throws
   func stop() async -> String
   func cancel()
+  /// Set when the last `stop()` failed, as opposed to hearing nothing.
+  var failure: Error? { get }
+}
+
+extension Recorder {
+  var failure: Error? { nil }
 }
 
 extension SpeechCapture: Recorder {}
@@ -52,7 +58,7 @@ final class WhisperCapture: Recorder {
     }
     do {
       try mic.start(
-        Self.makeTap(sink: sink, outFormat: outFormat) { [weak self] level in
+        Self.makeTap(write: { [sink] in sink.write($0) }, outFormat: outFormat) { [weak self] level in
           Task { @MainActor in self?.onLevel?(level) }
         })
     } catch {
@@ -131,7 +137,7 @@ final class WhisperCapture: Recorder {
   /// Converts whatever the microphone delivers to 16 kHz mono and writes it out.
   /// Runs on the capture queue, so it must not inherit the main actor.
   nonisolated static func makeTap(
-    sink: WavSink, outFormat: AVAudioFormat, level: @escaping @Sendable (Float) -> Void
+    write: @escaping @Sendable (AVAudioPCMBuffer) -> Void, outFormat: AVAudioFormat, level: @escaping @Sendable (Float) -> Void
   ) -> @Sendable (AVAudioPCMBuffer) -> Void {
     let state = ConverterState()
     return { buffer in
@@ -151,7 +157,7 @@ final class WhisperCapture: Recorder {
         return buffer
       }
       guard error == nil, out.frameLength > 0, let data = out.floatChannelData?[0] else { return }
-      sink.write(out)
+      write(out)
       let n = Int(out.frameLength)
       var sum: Float = 0
       for i in 0..<n { sum += data[i] * data[i] }

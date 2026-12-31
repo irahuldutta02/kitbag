@@ -59,7 +59,7 @@ struct KeyboardCleanerView: View {
       .buttonStyle(.borderedProminent)
       .controlSize(.large)
 
-      Text(lock.problem ?? String(localized: "The power button can't be blocked."))
+      Text(lock.problem ?? note)
         .font(.caption)
         .foregroundStyle(lock.problem == nil ? Color.secondary : KitbagUI.danger)
         .multilineTextAlignment(.center)
@@ -71,6 +71,12 @@ struct KeyboardCleanerView: View {
       permissions.stopWatching()
       lock.unlock()
     }
+  }
+
+  private var note: String {
+    lock.powerButtonWorks
+      ? String(localized: "macOS didn't let the power button be turned off, so avoid pressing it.")
+      : String(localized: "Locks the power button too. Holding it down still forces a shutdown.")
   }
 
   private static func clock(_ seconds: Int) -> String {

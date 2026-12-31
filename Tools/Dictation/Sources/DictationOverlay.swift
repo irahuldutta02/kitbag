@@ -38,29 +38,26 @@ final class OverlayState: ObservableObject {
   }
 }
 
-/// A sleek floating HUD pill at the bottom center of the active screen that never steals focus.
+/// A small floating window at the bottom center of the active screen that never takes focus. It looks
+/// like the Help Me Write window.
 @MainActor
 final class DictationOverlay {
   let state = OverlayState()
   private var panel: NSPanel?
 
-  /// Extra transparent margin around the pill so its drop shadow is never clipped.
-  private static let shadowInset: CGFloat = 14
-
   func show() {
     if panel == nil {
-      let host = NSHostingView(rootView: OverlayView(state: state))
-      host.frame = NSRect(origin: .zero, size: panelSize(for: .listening))
+      let size = Self.size(for: .listening)
       let p = NSPanel(
-        contentRect: host.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+        contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
         defer: false)
-      p.contentView = host
+      p.contentView = CursorPanel.backdrop(size: size, content: OverlayView(state: state))
       p.isFloatingPanel = true
       p.level = .statusBar
       p.hidesOnDeactivate = false
       p.isOpaque = false
       p.backgroundColor = .clear
-      p.hasShadow = false  // SwiftUI draws the pill's shadow inside the padded bounds
+      p.hasShadow = true
       p.ignoresMouseEvents = true
       p.isReleasedWhenClosed = false
       p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
@@ -68,7 +65,7 @@ final class DictationOverlay {
       panel = p
     }
     guard let p = panel else { return }
-    let size = panelSize(for: state.mode)
+    let size = Self.size(for: state.mode)
     let mouse = NSEvent.mouseLocation
     let screen =
       NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
@@ -77,7 +74,7 @@ final class DictationOverlay {
     guard let v = screen?.visibleFrame else { return }
     let targetFrame = NSRect(
       x: v.midX - size.width / 2,
-      y: v.minY + 24 - Self.shadowInset,
+      y: v.minY + 24,
       width: size.width,
       height: size.height
     )
@@ -92,21 +89,16 @@ final class DictationOverlay {
     panel = nil
   }
 
-  private func panelSize(for mode: OverlayState.Mode) -> NSSize {
-    let pill: NSSize =
-      switch mode {
-      case .listening: NSSize(width: 138, height: 42)
-      case .processing: NSSize(width: 146, height: 42)
-      case .message: NSSize(width: 388, height: 48)
-      }
-    return NSSize(
-      width: pill.width + Self.shadowInset * 2,
-      height: pill.height + Self.shadowInset * 2
-    )
+  static func size(for mode: OverlayState.Mode) -> NSSize {
+    switch mode {
+    case .listening: NSSize(width: 138, height: 44)
+    case .processing: NSSize(width: 146, height: 44)
+    case .message: NSSize(width: 388, height: 50)
+    }
   }
 }
 
-private struct OverlayView: View {
+struct OverlayView: View {
   @ObservedObject var state: OverlayState
 
   var body: some View {
@@ -114,30 +106,23 @@ private struct OverlayView: View {
       switch state.mode {
       case .listening:
         RecordingDot()
-        Waveform(levels: state.levels)
+        Waveform(levels: state.levels, color: .primary)
       case .processing:
-        ProgressView().controlSize(.small).tint(.white)
+        ProgressView().controlSize(.small)
         Text("Working…")
           .font(.callout.weight(.medium))
-          .foregroundStyle(.white.opacity(0.92))
       case .message(let text, let error):
         Image(systemName: error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
           .foregroundStyle(error ? KitbagUI.warning : KitbagUI.success)
           .font(.system(size: 15, weight: .semibold))
         Text(text)
           .font(.callout.weight(.medium))
-          .foregroundStyle(.white)
           .lineLimit(2)
           .minimumScaleFactor(0.84)
       }
     }
     .padding(.horizontal, 16)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color(white: 0.08).opacity(0.90), in: Capsule())
-    .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
-    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
-    .padding(14)
-    .environment(\.colorScheme, .dark)
   }
 }
 
@@ -152,8 +137,9 @@ private struct RecordingDot: View {
 }
 
 /// Symmetric live audio bars that follow voice amplitude.
-private struct Waveform: View {
+struct Waveform: View {
   let levels: [Float]
+  var color = Color.white
   private let bars = 11
   private let envelope: [CGFloat] = [
     0.42, 0.62, 0.78, 0.90, 0.97, 1.0, 0.97, 0.90, 0.78, 0.62, 0.42,
@@ -165,7 +151,7 @@ private struct Waveform: View {
         let idx = max(0, levels.count - 1 - abs(i - bars / 2) * 2)
         let level = CGFloat(levels[idx]) * envelope[i]
         Capsule()
-          .fill(Color.white.opacity(0.92))
+          .fill(color.opacity(0.92))
           .frame(width: 3, height: 4 + level * 19)
       }
     }

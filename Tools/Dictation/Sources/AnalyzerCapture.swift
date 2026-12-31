@@ -38,7 +38,7 @@ final class AnalyzerCapture: Recorder {
     }
     do {
       try mic.start(
-        WhisperCapture.makeTap(sink: sink, outFormat: outFormat) { [weak self] level in
+        WhisperCapture.makeTap(write: { [sink] in sink.write($0) }, outFormat: outFormat) { [weak self] level in
           Task { @MainActor in self?.onLevel?(level) }
         })
     } catch {

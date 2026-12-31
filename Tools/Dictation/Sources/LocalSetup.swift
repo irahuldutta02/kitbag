@@ -161,7 +161,7 @@ final class LocalSetup: ObservableObject {
 
   private final class Holder: @unchecked Sendable { var observation: NSKeyValueObservation? }
 
-  private nonisolated static func download(
+  nonisolated static func download(
     _ url: URL, to dest: URL, progress: @escaping @Sendable (Double) -> Void
   ) async -> String? {
     await withCheckedContinuation { cont in

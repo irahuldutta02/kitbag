@@ -56,21 +56,14 @@ final class DictationSettings: ObservableObject {
     let name: String
   }
 
-  static let models = [
-    ModelChoice(id: "claude-haiku-5-5", name: "Haiku 5.5 (fastest)"),
-    ModelChoice(id: "claude-haiku-4-5", name: "Haiku 4.5"),
-    ModelChoice(id: "claude-sonnet-5-5", name: "Sonnet 5.5"),
-    ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5"),
-  ]
-
   /// Effort levels Claude Code accepts; "" leaves the model's own default.
   static let efforts = [
-    ModelChoice(id: "low", name: "Low (fastest)"),
+    ModelChoice(id: "low", name: "Low"),
     ModelChoice(id: "medium", name: "Medium"),
     ModelChoice(id: "high", name: "High"),
     ModelChoice(id: "xhigh", name: "Extra high"),
     ModelChoice(id: "max", name: "Max"),
-    ModelChoice(id: "", name: "Model default"),
+    ModelChoice(id: "", name: "Default"),
   ]
 
   /// Languages Apple's speech recognizer can listen for, by name.
@@ -106,14 +99,19 @@ final class DictationSettings: ObservableObject {
   /// into macOS) or "off".
   @Published var provider: String { didSet { defaults.set(provider, forKey: "dictation.provider") } }
   /// Who turns speech into text: "apple" (the classic recognizer), "analyzer" (Apple's newer model,
-  /// macOS 26 and later) or "whisper" (whisper.cpp on this Mac).
+  /// macOS 26 and later), "whisper" (whisper.cpp) or "tinyasr" (the built-in TinyASR library).
   @Published var engine: String {
     didSet {
       defaults.set(engine, forKey: "dictation.engine")
-      if engine != "whisper" { appleEngine = engine }
+      if Self.isApple(engine) { appleEngine = engine }
     }
   }
-  /// The Apple recognizer used last, so coming back from Whisper keeps it.
+  /// The languages TinyASR listens for; it works out which one is spoken. Never empty.
+  @Published var tinyLanguages: [String] {
+    didSet { defaults.set(tinyLanguages.joined(separator: ","), forKey: "dictation.tinyLanguages") }
+  }
+  private static func isApple(_ engine: String) -> Bool { engine == "apple" || engine == "analyzer" }
+  /// The Apple recognizer used last, so coming back from another engine keeps it.
   private(set) var appleEngine: String { didSet { defaults.set(appleEngine, forKey: "dictation.appleEngine") } }
   @Published var whisperModel: String { didSet { defaults.set(whisperModel, forKey: "dictation.whisperModel") } }
   @Published var whisperLanguage: String { didSet { defaults.set(whisperLanguage, forKey: "dictation.whisperLanguage") } }
@@ -138,6 +136,26 @@ final class DictationSettings: ObservableObject {
     }
   }
 
+  // MARK: Help Me Write
+
+  /// The keys held to speak a request, and to type one.
+  @Published var speakKeys: HoldKeys { didSet { defaults.set(speakKeys.rawValue, forKey: "helpMeWrite.speakKeys") } }
+  @Published var typeKeys: HoldKeys { didSet { defaults.set(typeKeys.rawValue, forKey: "helpMeWrite.typeKeys") } }
+  /// "claude" or "local" (the Ollama model picked for clean-up).
+  @Published var writeProvider: String { didSet { defaults.set(writeProvider, forKey: "helpMeWrite.provider") } }
+  @Published var writeModel: String { didSet { defaults.set(writeModel, forKey: "helpMeWrite.model") } }
+  @Published var writeEffort: String { didSet { defaults.set(writeEffort, forKey: "helpMeWrite.effort") } }
+  /// Send a picture of the window in front along with the request.
+  @Published var writeSeesScreen: Bool { didSet { defaults.set(writeSeesScreen, forKey: "helpMeWrite.screen") } }
+  /// Paste a spoken request's answer without showing it first.
+  @Published var writeInsertsSpoken: Bool { didSet { defaults.set(writeInsertsSpoken, forKey: "helpMeWrite.autoInsert") } }
+  /// Extra things to keep in mind every time (name, tone, spelling).
+  /// Saved prompts for "/" in Help Me Write.
+  @Published var shortcuts: [PromptShortcut] {
+    didSet { defaults.set(try? JSONEncoder().encode(shortcuts), forKey: "helpMeWrite.shortcuts") }
+  }
+  @Published var writePreferences: String { didSet { defaults.set(writePreferences, forKey: "helpMeWrite.preferences") } }
+
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     historyLimit = defaults.object(forKey: DictationStats.historyLimitKey) as? Int ?? DictationStats.defaultHistoryLimit
@@ -145,19 +163,41 @@ final class DictationSettings: ObservableObject {
     let savedProvider = defaults.string(forKey: "dictation.provider") ?? (wasOff ? "off" : "claude")
     provider = Self.migrated(provider: savedProvider, appleSupported: AppleModel.status != .unsupported)
     let savedEngine = defaults.string(forKey: "dictation.engine") ?? "apple"
-    let usable = savedEngine == "analyzer" && !AppleSpeechAssets.isSupported ? "apple" : savedEngine
+    let missing =
+      (savedEngine == "analyzer" && !AppleSpeechAssets.isSupported) || (savedEngine == "tinyasr" && !TinyASR.isBuiltIn)
+    let usable = missing ? "apple" : savedEngine
+    let savedTiny = (defaults.string(forKey: "dictation.tinyLanguages") ?? "").split(separator: ",").map(String.init)
+    if savedTiny.isEmpty {
+      let one = defaults.string(forKey: "dictation.tinyLanguage")  // versions with one language at a time
+      tinyLanguages =
+        one.map { one in [one] + TinyASRSetup.downloaded().filter { $0 != one } } ?? [TinyASR.defaultLanguage()]
+    } else {
+      tinyLanguages = savedTiny
+    }
     engine = usable
     let savedApple = defaults.string(forKey: "dictation.appleEngine")
     appleEngine =
-      usable != "whisper"
+      Self.isApple(usable)
       ? usable : (savedApple == "analyzer" && AppleSpeechAssets.isSupported ? "analyzer" : "apple")
     whisperModel = defaults.string(forKey: "dictation.whisperModel") ?? "large-v3-turbo-q5_0"
     whisperLanguage = defaults.string(forKey: "dictation.whisperLanguage") ?? "auto"
     whisperAllowed = defaults.string(forKey: "dictation.whisperAllowed") ?? ""
     localModel = defaults.string(forKey: "dictation.gemmaModel") ?? "gemma3:4b"
-    model = defaults.string(forKey: "dictation.model") ?? Self.models[0].id
+    model = defaults.string(forKey: "dictation.model") ?? "claude-haiku-5-5"
     effort = defaults.string(forKey: "dictation.effort") ?? "low"
     language = defaults.string(forKey: "dictation.language") ?? ""
+    speakKeys = defaults.string(forKey: "helpMeWrite.speakKeys").flatMap(HoldKeys.init) ?? .rightCommandOption
+    typeKeys = defaults.string(forKey: "helpMeWrite.typeKeys").flatMap(HoldKeys.init) ?? .rightOption
+    // Someone who keeps clean-up on this Mac shouldn't have words or screen sent out by a new feature.
+    writeProvider = defaults.string(forKey: "helpMeWrite.provider") ?? (savedProvider == "claude" ? "claude" : "local")
+    writeModel = defaults.string(forKey: "helpMeWrite.model") ?? "claude-sonnet-5-6"
+    writeEffort = defaults.string(forKey: "helpMeWrite.effort") ?? "low"
+    writeSeesScreen = defaults.object(forKey: "helpMeWrite.screen") as? Bool ?? true
+    writeInsertsSpoken = defaults.bool(forKey: "helpMeWrite.autoInsert")
+    shortcuts =
+      defaults.data(forKey: "helpMeWrite.shortcuts").flatMap { try? JSONDecoder().decode([PromptShortcut].self, from: $0) }
+      ?? PromptShortcut.builtIn
+    writePreferences = defaults.string(forKey: "helpMeWrite.preferences") ?? ""
     cleanupPrompt = defaults.string(forKey: "dictation.cleanupPrompt") ?? ClaudeCLI.instructions
     if let code = defaults.object(forKey: "dictation.lockKey") as? Int,
       let mods = defaults.object(forKey: "dictation.lockMods") as? Int,
@@ -188,12 +228,12 @@ final class DictationSettings: ObservableObject {
     }
   }
 
-  /// The speech tab shown: "apple" (either recognizer) or "whisper".
+  /// The speech tab shown: "apple" (either recognizer), "whisper" or "tinyasr".
   var speechTab: String {
-    get { engine == "whisper" ? "whisper" : "apple" }
+    get { Self.isApple(engine) ? "apple" : engine }
     set {
       guard newValue != speechTab else { return }
-      engine = newValue == "whisper" ? "whisper" : appleEngine
+      engine = newValue == "apple" ? appleEngine : newValue
     }
   }
 

@@ -2,7 +2,8 @@
 # Builds Kitbag in Release and packages release/kitbag-preview.dmg.
 # Env: SIGN_IDENTITY (default "-" = ad-hoc), NOTARIZE=1 + NOTARY_PROFILE (notarytool keychain profile),
 #      ARCHS (default: this Mac's own architecture; scripts/release.sh builds "arm64 x86_64"),
-#      JOBS (parallel compile jobs, default: half the CPU cores so the Mac stays responsive).
+#      JOBS (parallel compile jobs, default: half the CPU cores so the Mac stays responsive),
+#      TINYASR=0 (leave out the TinyASR speech engine, which needs Rust to build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,13 +45,21 @@ log "Cleaning old output"
 rm -rf "$BUILD" "$DMG"
 mkdir -p "$BUILD" "$RELEASE"
 
+TINYASR="${TINYASR:-1}"
+if [[ "$TINYASR" == 1 ]]; then
+  log "Building the TinyASR library"
+  ARCHS="$ARCHS" scripts/build-tinyasr.sh
+else
+  rm -rf vendor/tinyasr/lib vendor/tinyasr/stamp
+fi
+
 log "Building $APP $VERSION (Release, $ARCHS, $JOBS jobs)"
 ARCH_FLAGS=()
 for a in $ARCHS; do ARCH_FLAGS+=(--arch "$a"); done
 # Drop two harmless toolchain warnings (Command Line Tools lack some Xcode folders; x86_64 notice).
 quiet() { grep -v -E "ld: warning: search path|x86_64 architecture is deprecated" || true; }
-lowprio swift build -c release -j "$JOBS" -Xswiftc -num-threads -Xswiftc 2 --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" 2> >(quiet >&2)
-BIN="$(swift build -c release --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" --show-bin-path 2> >(quiet >&2))/$APP"
+lowprio swift build --manifest-cache none -c release -j "$JOBS" -Xswiftc -num-threads -Xswiftc 2 --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" 2> >(quiet >&2)
+BIN="$(swift build --manifest-cache none -c release --scratch-path "$BUILD/swift" "${ARCH_FLAGS[@]}" --show-bin-path 2> >(quiet >&2))/$APP"
 [[ -f "$BIN" ]] || die "binary not found at $BIN"
 
 log "Preparing app icon from assets/logo (originals are not modified)"
@@ -98,6 +107,7 @@ vtool -set-build-version macos 14.0 "$(xcrun --show-sdk-version)" -replace \
 chmod +x "$APPDIR/Contents/MacOS/$APP"
 cp "$PLIST" "$APPDIR/Contents/Info.plist"
 cp "$ICNS" "$APPDIR/Contents/Resources/AppIcon.icns"
+[[ "$TINYASR" != 1 ]] || cp vendor/tinyasr/LICENSE "$APPDIR/Contents/Resources/tinyasr-LICENSE.txt"
 for v in Dark Light; do
   [[ ! -f "$BUILD/AppIcon$v.png" ]] || cp "$BUILD/AppIcon$v.png" "$APPDIR/Contents/Resources/AppIcon$v.png"
 done

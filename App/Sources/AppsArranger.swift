@@ -2,11 +2,29 @@ import AppKit
 import KitbagCore
 import SwiftUI
 
-/// The Apps page: every Kitbag app in one list. Drag a row to set its place, the switch decides
-/// whether the app shows in the Apps tab, and Settings opens that app's own page.
+extension ToolManager {
+  /// The switch of one of the small apps, the same one in the Apps list and on the app's own page.
+  /// It decides whether the app shows in the Apps tab. An app with a page that only runs in the
+  /// background (Dictation) is turned on and off with it instead, and stays listed.
+  func appSwitch(_ id: String, _ layout: LauncherLayout) -> Binding<Bool> {
+    guard LauncherLayout.catalog.contains(where: { $0.id == id && $0.isSwitch && $0.hasSettings }) else {
+      return Binding(get: { layout.isVisible(id) }, set: { layout.setVisible(id, $0) })
+    }
+    return Binding(
+      get: { self.isEnabled(id) },
+      set: { on in
+        if on && !layout.isVisible(id) { layout.setVisible(id, true) }
+        self.setEnabled(id, on)
+      })
+  }
+}
+
+/// The Apps page: every Kitbag app in one list. Drag a row to set its place, the switch shows or
+/// hides it (see `appSwitch`), and Settings opens that app's own page.
 struct AppsArranger: View {
   @ObservedObject var layout: LauncherLayout
   @ObservedObject var nav: SettingsNav
+  @ObservedObject var manager: ToolManager
   @StateObject private var drag = RowDrag()
 
   var body: some View {
@@ -36,8 +54,7 @@ struct AppsArranger: View {
         }
         .controlSize(.small)
       }
-      Toggle("Show in Apps", isOn: Binding(
-        get: { layout.isVisible(app.id) }, set: { layout.setVisible(app.id, $0) }))
+      Toggle(app.name, isOn: manager.appSwitch(app.id, layout))
         .labelsHidden()
         .toggleStyle(.switch)
     }

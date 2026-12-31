@@ -15,19 +15,7 @@ public final class CursorPanel: NSPanel {
     super.init(
       contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
-    let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-    blur.material = .popover
-    blur.blendingMode = .behindWindow
-    blur.state = .active
-    blur.wantsLayer = true
-    blur.layer?.cornerRadius = 14
-    blur.layer?.cornerCurve = .continuous
-    blur.layer?.masksToBounds = true
-    let host = NSHostingView(rootView: content)
-    host.frame = blur.bounds
-    host.autoresizingMask = [.width, .height]
-    blur.addSubview(host)
-    contentView = blur
+    contentView = Self.backdrop(size: size, content: content)
     isFloatingPanel = true
     level = .popUpMenu
     hidesOnDeactivate = false
@@ -37,6 +25,35 @@ public final class CursorPanel: NSPanel {
     isReleasedWhenClosed = false
     animationBehavior = .none
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+  }
+
+  /// The rounded, blurred background of Kitbag's pop-ups with something on it. As a window's content
+  /// view it also shapes the window and its shadow.
+  public static func backdrop<Content: View>(size: NSSize, content: Content) -> NSView {
+    let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+    blur.material = .popover
+    blur.blendingMode = .behindWindow
+    blur.state = .active
+    // A mask, not a layer's corner radius: only this shapes the window itself, and so its shadow.
+    blur.maskImage = roundedMask(radius: 14)
+    let host = NSHostingView(rootView: content)
+    host.frame = blur.bounds
+    host.autoresizingMask = [.width, .height]
+    blur.addSubview(host)
+    return blur
+  }
+
+  /// Stretches to any size with its corners kept.
+  private static func roundedMask(radius: CGFloat) -> NSImage {
+    let side = radius * 2 + 1
+    let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+      NSColor.black.setFill()
+      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+      return true
+    }
+    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+    image.resizingMode = .stretch
+    return image
   }
 
   public override var canBecomeKey: Bool { true }

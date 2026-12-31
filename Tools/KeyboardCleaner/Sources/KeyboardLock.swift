@@ -4,18 +4,21 @@ import KitbagCore
 
 /// Swallows every key press system-wide while locked. The mouse and trackpad keep working, which is
 /// how you unlock. The lock also ends by itself: after the chosen time, when the screen sleeps or
-/// locks, and when Kitbag quits (macOS removes the tap with the process).
+/// locks, and when Kitbag quits. The keys a tap can't stop are handled by `HardwareKeyMute`.
 @MainActor
 final class KeyboardLock: ObservableObject {
   static let durations = [30, 60, 120, 300]
   private static let secondsKey = "kitbag.keyboardcleaner.seconds"
-  /// `NX_SYSDEFINED`: the event type of the brightness, volume and playback keys.
-  private nonisolated static let systemDefined: UInt32 = 14
-  private nonisolated static let mediaKeySubtype: Int16 = 8
+  /// `NX_SYSDEFINED`: the event type of the brightness, volume, playback, power and eject keys.
+  nonisolated static let systemDefined: UInt32 = 14
+  /// `NX_SUBTYPE_POWER_KEY`, `NX_SUBTYPE_AUX_CONTROL_BUTTONS` and `NX_SUBTYPE_EJECT_KEY`.
+  private nonisolated static let keySubtypes: Set<Int16> = [1, 8, 10]
 
   @Published private(set) var locked = false
   @Published private(set) var remaining = 0
   @Published private(set) var problem: String?
+  /// The keys are locked, but macOS refused to turn off the power button.
+  @Published private(set) var powerButtonWorks = false
   @Published var seconds: Int {
     didSet { UserDefaults.standard.set(seconds, forKey: Self.secondsKey) }
   }
@@ -25,7 +28,9 @@ final class KeyboardLock: ObservableObject {
   private var timer: Timer?
   private var observers: [NSObjectProtocol] = []
   private var distributedObservers: [NSObjectProtocol] = []
+  private var quitObserver: NSObjectProtocol?
   private var deadline = Date()
+  private let hardwareKeys = HardwareKeyMute()
 
   init() {
     let saved = UserDefaults.standard.integer(forKey: Self.secondsKey)
@@ -45,6 +50,7 @@ final class KeyboardLock: ObservableObject {
       problem = String(localized: "Couldn't lock the keyboard. Check Kitbag's Accessibility access.")
       return
     }
+    powerButtonWorks = !hardwareKeys.mute()
     locked = true
     deadline = Date().addingTimeInterval(Double(seconds))
     remaining = seconds
@@ -63,6 +69,12 @@ final class KeyboardLock: ObservableObject {
           MainActor.assumeIsolated { self?.unlock() }
         })
     }
+    // The power button mapping outlives the app, so quitting has to remove it.
+    quitObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.unlock() }
+    }
     // The Lock Screen shortcut (⌃⌘Q) leaves the display awake, so no sleep notice comes: this one does.
     distributedObservers.append(
       DistributedNotificationCenter.default().addObserver(
@@ -79,6 +91,10 @@ final class KeyboardLock: ObservableObject {
     observers = []
     distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
     distributedObservers = []
+    if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
+    quitObserver = nil
+    hardwareKeys.restore()
+    powerButtonWorks = false
     if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
     if let tap {
       CGEvent.tapEnable(tap: tap, enable: false)
@@ -115,12 +131,14 @@ final class KeyboardLock: ObservableObject {
       return KeyboardLock.swallows(type.rawValue, subtype: subtype)
         ? nil : Unmanaged.passUnretained(event)
     }
-    guard
-      let port = CGEvent.tapCreate(
-        tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-        eventsOfInterest: mask, callback: callback,
-        userInfo: Unmanaged.passUnretained(self).toOpaque())
-    else { return false }
+    let refcon = Unmanaged.passUnretained(self).toOpaque()
+    // The HID tap comes first, before macOS acts on its own shortcuts (Mission Control, Spotlight…).
+    func makeTap(_ location: CGEventTapLocation) -> CFMachPort? {
+      CGEvent.tapCreate(
+        tap: location, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+        callback: callback, userInfo: refcon)
+    }
+    guard let port = makeTap(.cghidEventTap) ?? makeTap(.cgSessionEventTap) else { return false }
     guard let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
       CFMachPortInvalidate(port)
       return false
@@ -137,8 +155,9 @@ final class KeyboardLock: ObservableObject {
     CGEvent.tapEnable(tap: tap, enable: true)
   }
 
-  /// Keys are swallowed; of the system events only the media keys are, the rest pass through.
+  /// Keys are swallowed; of the system events only those that come from keys are (extra mouse
+  /// buttons, for one, are system events too).
   nonisolated static func swallows(_ type: UInt32, subtype: Int16?) -> Bool {
-    type == systemDefined ? subtype == mediaKeySubtype : true
+    type == systemDefined ? subtype.map(keySubtypes.contains) ?? false : true
   }
 }

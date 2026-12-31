@@ -11,8 +11,23 @@ final class ClaudeSetup: ObservableObject {
   @Published private(set) var auth: ClaudeCLI.Auth?
   @Published private(set) var busy: String?
   @Published var error: String?
+  /// What Claude Code offers; remembered so the list is there at once next time.
+  @Published private(set) var models: [ClaudeModel] = {
+    let saved = UserDefaults.standard.data(forKey: modelsKey)
+    return saved.flatMap { try? JSONDecoder().decode([ClaudeModel].self, from: $0) } ?? ClaudeModel.builtIn
+  }()
+  private static let modelsKey = "dictation.claudeModels"
 
   var ready: Bool { installed && auth?.signedIn == true }
+
+  /// How to start Claude Code for a chosen model, or nil when it isn't installed.
+  func setup(model: String, effort: String, prompt: String) -> ClaudeSession.Setup? {
+    ClaudeCLI.locate().map {
+      .init(
+        cli: $0, model: ClaudeModel.find(model, in: models)?.id ?? model,
+        effort: ClaudeModel.effort(effort, for: model, in: models), prompt: prompt)
+    }
+  }
 
   func refresh() {
     Task { await check() }
@@ -23,8 +38,13 @@ final class ClaudeSetup: ObservableObject {
     installed = path != nil
     if let path {
       async let v = Shell.run(path, ["--version"], env: ClaudeCLI.environment, timeout: 6)
+      async let m = ClaudeModel.fetch(cli: path)
       async let a = Shell.run(path, ["auth", "status"], env: ClaudeCLI.environment, timeout: 8)
-      let (versionResult, authResult) = await (v, a)
+      let (versionResult, authResult, latest) = await (v, a, m)
+      if let latest, latest != models {
+        models = latest
+        UserDefaults.standard.set(try? JSONEncoder().encode(latest), forKey: Self.modelsKey)
+      }
       version = versionResult.flatMap { $0.ok ? ClaudeCLI.parseVersion($0.output) : nil }
       auth = authResult.map { ClaudeCLI.parseAuthStatus($0.output) }
     } else {

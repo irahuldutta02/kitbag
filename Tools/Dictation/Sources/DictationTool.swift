@@ -15,7 +15,7 @@ public final class DictationTool: KitbagTool {
   }
 
   public static let descriptor = ToolDescriptor(
-    id: "dictation", name: "Dictation", symbol: "mic.fill", defaultEnabled: false,
+    id: "dictation", name: "Dictation & Help Me Write", symbol: "mic.fill", defaultEnabled: false,
     showsMenuTab: false, listedInApps: true, appsCategory: "dictation", popsOut: true,
     make: { DictationTool() })
 
@@ -49,7 +49,6 @@ public final class DictationTool: KitbagTool {
 
   public func makeSettingsView() -> AnyView? {
     guard let model else { return nil }
-    return AnyView(DictationSettingsView(model: model, settings: model.settings, local: model.local,
-        claude: model.claude))
+    return AnyView(DictationSettingsView(model: model))
   }
 }

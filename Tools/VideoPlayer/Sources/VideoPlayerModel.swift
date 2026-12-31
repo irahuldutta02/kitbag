@@ -23,6 +23,8 @@ public final class VideoPlayerModel: ObservableObject {
   @Published public private(set) var stats: ServerStats = .stopped
   @Published public private(set) var ffmpegStatus = FFmpegStatus(
     ffmpegPath: nil, ffprobePath: nil, version: nil)
+  /// Until the first look, FFmpeg isn't reported as missing.
+  @Published public private(set) var ffmpegChecked = false
   @Published public private(set) var installedBrowsers: [BrowserInfo] = []
   @Published public private(set) var systemDefaultBrowser: BrowserInfo?
   @Published public private(set) var shortcut: KeyShortcut?
@@ -361,6 +363,7 @@ public final class VideoPlayerModel: ObservableObject {
       let status = VideoMediaEngine.checkFFmpeg(customFFmpegPath: custom)
       await MainActor.run { [weak self] in
         self?.ffmpegStatus = status
+        self?.ffmpegChecked = true
       }
     }
   }

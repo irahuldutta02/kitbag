@@ -38,8 +38,8 @@ public final class LauncherLayout: ObservableObject {
 
   public static let catalog = [
     LauncherEntry(
-      id: "dictation", title: "Dictation", summary: "Speak and paste the text", symbol: "mic.fill",
-      tint: .red, service: true, isSwitch: true, hasSettings: true, keywords: "voice speech"),
+      id: "dictation", title: "Dictation & Help Me Write", summary: "Speak to type, or ask for a draft", symbol: "mic.fill",
+      tint: .red, service: true, isSwitch: true, hasSettings: true, keywords: "voice speech ai claude reply rewrite"),
     LauncherEntry(
       id: "calculator", title: "Calculator", summary: "Quick sums in a floating window",
       symbol: "plus.forwardslash.minus", tint: .brown, keywords: "math"),

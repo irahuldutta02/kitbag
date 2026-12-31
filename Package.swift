@@ -1,5 +1,11 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+// The TinyASR speech library is compiled from Rust by scripts/build-tinyasr.sh. Without it the app
+// builds as usual, just without that speech engine. (SwiftPM caches this file's result: after running
+// the script by hand, add `--manifest-cache none` once.)
+let tinyASR = FileManager.default.fileExists(atPath: Context.packageDirectory + "/vendor/tinyasr/lib/libtinyasr.a")
 
 // Layout: Core (shared protocol/registry) <- Tools/* (independent, never import each other) <- App.
 let package = Package(
@@ -43,6 +49,8 @@ let package = Package(
 
     .target(
       name: "KeyboardCleaner", dependencies: ["KitbagCore"], path: "Tools/KeyboardCleaner/Sources"),
+    .testTarget(
+      name: "KeyboardCleanerTests", dependencies: ["KeyboardCleaner"], path: "Tools/KeyboardCleaner/Tests"),
 
     .target(name: "Snippets", dependencies: ["KitbagCore"], path: "Tools/Snippets/Sources"),
     .testTarget(name: "SnippetsTests", dependencies: ["Snippets"], path: "Tools/Snippets/Tests"),
@@ -50,7 +58,10 @@ let package = Package(
     .target(name: "Apps", dependencies: ["KitbagCore"], path: "Tools/Apps/Sources"),
     .testTarget(name: "AppsTests", dependencies: ["Apps"], path: "Tools/Apps/Tests"),
 
-    .target(name: "Dictation", dependencies: ["KitbagCore"], path: "Tools/Dictation/Sources"),
+    .target(
+      name: "Dictation", dependencies: ["KitbagCore"] + (tinyASR ? ["CTinyASR"] : []), path: "Tools/Dictation/Sources",
+      linkerSettings: tinyASR
+        ? [.unsafeFlags(["-L\(Context.packageDirectory)/vendor/tinyasr/lib"]), .linkedLibrary("tinyasr")] : []),
     .testTarget(name: "DictationTests", dependencies: ["Dictation"], path: "Tools/Dictation/Tests"),
 
     .target(name: "Clipboard", dependencies: ["KitbagCore"], path: "Tools/Clipboard/Sources"),
@@ -83,3 +94,7 @@ let package = Package(
   ],
   swiftLanguageModes: [.v5]
 )
+
+if tinyASR {
+  package.targets.append(.systemLibrary(name: "CTinyASR", path: "vendor/tinyasr/include"))
+}

@@ -47,7 +47,7 @@ Small apps in one searchable list.
 
 | App | What it does |
 |:--|:--|
-| **Dictation** | Speak in any app and get clean text pasted. Apple speech or local Whisper, with optional clean-up by Claude, Ollama or Apple's on-device model. |
+| **Dictation & Help Me Write** | Speak in any app and get clean text pasted. Apple speech, local Whisper or TinyASR, with optional clean-up by Claude, Ollama or Apple's on-device model. Help Me Write drafts, rewrites and replies from a spoken or typed request, with your own prompts on `/`. |
 | **Snippets** | Type a keyword such as `:name` and get your text. Imports and exports JSON. |
 | **Script Runner** | Edit and run your Python and JavaScript files in a built-in terminal. |
 | **Video Player** | Play local MKV, MP4 and HEVC files in your browser, with audio tracks and subtitles. |
@@ -83,6 +83,10 @@ Script Runner, Typing Practice and Settings open in tabs of a Kitbag window, whi
 | `⌥ ⌘ ← →` | Move between menu tabs |
 | `⌥ ⌘ V` | Clipboard history |
 | `⌥ ⌘ A` | Two-factor codes |
+| Hold right `⌘` + right `⌥` | Help Me Write: speak what you want, then let go |
+| Hold right `⌥` | Help Me Write: type what you want |
+
+Help Me Write reads your selected text, the text around the cursor and, if you allow Screen Recording, the window you are in. You see the answer before it is inserted, unless you turn on inserting spoken requests directly. The keys, the model and the screen reading can be changed or switched off in Dictation settings.
 
 ## Permissions
 
@@ -94,7 +98,7 @@ Kitbag asks only for what the tools you use need.
 | Input Monitoring | Hearing the Globe key for Dictation |
 | Microphone and Speech Recognition | Dictation |
 | Camera | Mirror, and scanning QR codes |
-| Screen Recording | Scanning a QR code on your screen |
+| Screen Recording | Help Me Write reading your window, and scanning a QR code on your screen |
 
 ## Privacy
 
@@ -105,11 +109,18 @@ Authenticator accounts and backup keys are kept in an encrypted file in `Applica
 - Updating Kitbag never asks for your Mac password. Older versions stored these in the Keychain; the first time you open the Authenticator after updating, macOS asks once to move them out (choose **Always Allow**).
 - The file only opens on this Mac and is left out of Time Machine. To switch Macs, make a password-protected backup (or export your accounts) first, then restore it on the new one.
 
-Kitbag goes online for things such as update checks, speed tests and downloads you start. If you choose Claude to tidy dictation, the text is sent to Claude.
+Kitbag goes online for things such as update checks, speed tests and downloads you start. If you choose Claude to tidy dictation, the text is sent to Claude. Help Me Write sends your request and the context it read, including the picture of the window, to the model you chose for it.
 
 ## Build from source
 
-You need the Xcode Command Line Tools with Swift 6.
+You need the Xcode Command Line Tools with Swift 6, and Rust for the [TinyASR](https://github.com/dkaraush/tinyasr) speech engine:
+
+```sh
+brew install rustup
+/opt/homebrew/opt/rustup/bin/rustup default stable
+```
+
+To build without that engine, run `TINYASR=0 ./scripts/build.sh`. Releases are universal, so `scripts/release.sh` also needs `rustup target add x86_64-apple-darwin`.
 
 ```sh
 git clone https://github.com/irahuldutta02/kitbag.git
