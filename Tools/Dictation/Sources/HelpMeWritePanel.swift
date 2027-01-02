@@ -289,24 +289,16 @@ struct HelpMeWriteView: View {
     .accessibilityLabel(help)
   }
 
-  /// The selected text that will be used, and the usual things to do with it.
+  /// The selected text that will be used. Type "/" for the things to do with it.
   private var selection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 6) {
-        Image(systemName: "text.quote")
-        Text(state.selection.trimmingCharacters(in: .whitespacesAndNewlines))
-          .lineLimit(1).truncationMode(.tail)
-        Spacer(minLength: 4)
-        icon("xmark", "Don't use the selected text") { controller.removeSelection() }
-      }
-      .font(.caption).foregroundStyle(.secondary)
-      HStack(spacing: 6) {
-        ForEach(state.shortcuts.prefix(5)) { shortcut in
-          Button { controller.choose(shortcut) } label: { Text(shortcut.title).lineLimit(1) }
-            .controlSize(.small)
-        }
-      }
+    HStack(spacing: 6) {
+      Image(systemName: "text.quote")
+      Text(state.selection.trimmingCharacters(in: .whitespacesAndNewlines))
+        .lineLimit(1).truncationMode(.tail)
+      Spacer(minLength: 4)
+      icon("xmark", "Don't use the selected text") { controller.removeSelection() }
     }
+    .font(.caption).foregroundStyle(.secondary)
     .padding(.horizontal, 4)
   }
 
