@@ -1,7 +1,8 @@
 import Foundation
+import KitbagCore
 
 /// A keyword and the text it turns into, stored and shared as
-/// `[{"name": "...", "text": "...", "keyword": ":..."}]`.
+/// `[{"name": "...", "text": "...", "keyword": ":..."}]` (Rust/core/src/snippets.rs).
 struct Snippet: Identifiable, Equatable {
   var id = UUID()
   var name: String
@@ -9,42 +10,19 @@ struct Snippet: Identifiable, Equatable {
   /// What you type to get the text. Empty for a snippet that is only kept in the list.
   var keyword: String
 
-  struct Unreadable: LocalizedError {
-    var errorDescription: String? {
-      String(localized: "That file isn't a list of snippets with a name, text and keyword.")
-    }
-  }
-
-  private struct Record: Codable {
-    var name: String?
-    var text: String
-    var keyword: String?
-  }
-
   static func read(_ data: Data) throws -> [Snippet] {
-    guard let records = try? JSONDecoder().decode([Record].self, from: data) else {
-      throw Unreadable()
-    }
-    return records.map {
-      let keyword = ($0.keyword ?? "").trimmingCharacters(in: .whitespaces)
-      return Snippet(name: $0.name ?? keyword, text: $0.text, keyword: keyword)
-    }
+    try backend { try readSnippets(data: data) }.map(Snippet.init)
   }
 
-  /// Written by hand to keep the fields in the order name, text, keyword.
-  static func json(_ snippets: [Snippet]) throws -> Data {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = .withoutEscapingSlashes
-    func quoted(_ s: String) throws -> String {
-      String(decoding: try encoder.encode(s), as: UTF8.self)
-    }
-    let entries = try snippets.map { s in
-      var fields = [
-        "    \"name\": \(try quoted(s.name))", "    \"text\": \(try quoted(s.text))",
-      ]
-      if !s.keyword.isEmpty { fields.append("    \"keyword\": \(try quoted(s.keyword))") }
-      return "  {\n" + fields.joined(separator: ",\n") + "\n  }"
-    }
-    return Data((entries.isEmpty ? "[]\n" : "[\n" + entries.joined(separator: ",\n") + "\n]\n").utf8)
+  static func json(_ snippets: [Snippet]) -> Data {
+    Data(writeSnippets(snippets: snippets.map(SnippetText.init)).utf8)
   }
+}
+
+extension Snippet {
+  init(_ s: SnippetText) { self.init(name: s.name, text: s.text, keyword: s.keyword) }
+}
+
+extension SnippetText {
+  init(_ s: Snippet) { self.init(name: s.name, text: s.text, keyword: s.keyword) }
 }

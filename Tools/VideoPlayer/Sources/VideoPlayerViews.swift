@@ -329,7 +329,7 @@ private struct RecentRow: View {
 
   private static func fmt(_ seconds: Double) -> String {
     // Saved positions can be junk (huge or not a number); never trap converting them.
-    let s = seconds.isFinite ? Int(min(max(seconds, 0), VideoMediaEngine.maxSeconds)) : 0
+    let s = seconds.isFinite ? Int(min(max(seconds, 0), 86_400 * 30)) : 0
     let h = s / 3600
     let m = (s % 3600) / 60
     let rem = s % 60

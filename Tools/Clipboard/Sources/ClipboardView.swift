@@ -42,8 +42,8 @@ struct ClipboardView: View {
             } else if model.skippedPrivate {
               Label("Left out a private copy", systemImage: "eye.slash")
                 .font(.caption).foregroundStyle(.secondary)
-            } else {
-              KeycapBadge(model.shortcut.display)
+            } else if let shortcut = model.shortcut {
+              KeycapBadge(shortcut.display)
               Text("opens at cursor").font(.caption).foregroundStyle(.secondary)
             }
           }
@@ -59,9 +59,9 @@ struct ClipboardView: View {
         .help(model.paused ? "Resume recording" : "Pause recording")
       }
 
-      if !model.shortcutWorks {
+      if !model.shortcutWorks, let shortcut = model.shortcut {
         Label(
-          "\(model.shortcut.display) is taken by another app. Pick another in Settings.",
+          "\(shortcut.display) is taken by another app. Pick another in Settings.",
           systemImage: "exclamationmark.triangle.fill"
         )
         .font(.caption)
@@ -267,20 +267,8 @@ struct ClipboardSettingsView: View {
       ForEach(ClipboardModel.limits, id: \.self) { Text("\($0) items").tag($0) }
     }
     ShortcutRecorderRow(
-      "Open the history",
-      current: KeyShortcut(
-        keyCode: model.shortcut.keyCode, modifiers: model.shortcut.modifiers,
-        label: model.shortcut.label),
-      defaultShortcut: KeyShortcut(
-        keyCode: ClipShortcut.default.keyCode, modifiers: ClipShortcut.default.modifiers,
-        label: ClipShortcut.default.label),
-      allowsClear: false,
-      onPause: { model.pauseHotKey($0) },
-      onSet: { new in
-        guard let new else { return false }
-        return model.setShortcut(
-          ClipShortcut(keyCode: new.keyCode, modifiers: new.modifiers, label: new.label))
-      })
+      "Open the history", current: model.shortcut, defaultShortcut: .clipboardDefault, works: model.shortcutWorks,
+      onPause: { model.pauseHotKey($0) }, onSet: { model.setShortcut($0) })
     LabeledContent("Paste into the app in front") {
       if access.trusted {
         Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(KitbagUI.success)

@@ -60,7 +60,7 @@ struct DictationHistoryList: View {
   /// Fixed height for the menu tab; nil fills the space it is given.
   var height: CGFloat?
   @ObservedObject var stats = DictationStats.shared
-  @StateObject private var copied = UIBox<UUID?>(nil)
+  @StateObject private var copied = UIBox<String?>(nil)
 
   var body: some View {
     let items = stats.history

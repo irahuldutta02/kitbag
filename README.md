@@ -9,6 +9,7 @@
 [![Latest release](https://img.shields.io/github/v/release/irahuldutta02/kitbag?style=flat-square&label=release)](https://github.com/irahuldutta02/kitbag/releases/latest)
 ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue?style=flat-square&logo=apple&logoColor=white)
 ![Built with Swift](https://img.shields.io/badge/Swift-6-orange?style=flat-square&logo=swift&logoColor=white)
+![Rust backend](https://img.shields.io/badge/Rust-backend-black?style=flat-square&logo=rust&logoColor=white)
 
 **[Download for Mac](https://github.com/irahuldutta02/kitbag/releases/latest)**
 
@@ -28,6 +29,25 @@ Kitbag is one native app in place of a dozen single-purpose utilities. Move file
 Kitbag runs on macOS 14 Sonoma or later, on Apple silicon and Intel, and updates itself when you ask it to.
 
 ## Features
+
+### Search
+
+Press `⌘ Space` for one box that finds and does everything. Switch it on in **Settings ▸ Search**.
+
+- **Switch and run** your Quick Toggle apps and Dev Tools: color picker, ruler, ports, Docker and databases, GitHub accounts and Node or Python versions.
+- **Open** apps, files and folders by name, and show them in the Finder with `⌘ ↵`.
+- **Find any macOS setting**, from Bluetooth to hot corners, and go straight to it.
+- **Open the folder you are in** in Terminal, VS Code or Zed: press `⌘ Space` with a folder open in the Finder (not the Desktop).
+- **Share what is selected** in the Finder through the Mac's Share menu (AirDrop, Mail, Messages and more): select files, press `⌘ Space`, then `↵`. When Blip is running there is a "Send with Blip" row too.
+- **See what is running**, and start, stop or quit it from its row.
+- **Work out** sums and conversions as you type: `18% of 2400`, `10 km in miles`.
+- **Uninstall** an app with everything it left, with `⌘ U`.
+- **Use Kitbag**: paste something you copied, insert a snippet, run a script or open any Kitbag app.
+- **Arrange windows** in halves, thirds and quarters.
+- **Control your Mac**: lock, sleep, dark mode, mute, empty the Trash, restart.
+- **Search the web**, or any site with your own quick links, such as `yt lofi`.
+
+Results appear once you type. What you open most moves to the top. If Spotlight still has `⌘ Space`, turn it off in **System Settings ▸ Keyboard ▸ Keyboard Shortcuts ▸ Spotlight**, or pick other keys.
 
 ### In the menu
 
@@ -49,6 +69,7 @@ Small apps in one searchable list.
 |:--|:--|
 | **Dictation & Help Me Write** | Speak in any app and get clean text pasted. Apple speech, local Whisper or TinyASR, with optional clean-up by Claude, Ollama or Apple's on-device model. Help Me Write drafts, rewrites and replies from a spoken or typed request, with your own prompts on `/`. |
 | **Snippets** | Type a keyword such as `:name` and get your text. Imports and exports JSON. |
+| **Uninstaller** | Removes an app with its settings, caches and other files. Everything goes to the Trash. Apps that belong to the system take an administrator's password; an app's protected folders need Full Disk Access. |
 | **Script Runner** | Edit and run your Python and JavaScript files in a built-in terminal. |
 | **Video Player** | Play local MKV, MP4 and HEVC files in your browser, with audio tracks and subtitles. |
 | **Speed Test** | Download, upload and latency. |
@@ -79,6 +100,7 @@ Script Runner, Typing Practice and Settings open in tabs of a Kitbag window, whi
 
 | Keys | Action |
 |:--|:--|
+| `⌘ Space` | Search |
 | `⌥ ⌘ K` | Open the menu |
 | `⌥ ⌘ ← →` | Move between menu tabs |
 | `⌥ ⌘ V` | Clipboard history |
@@ -94,7 +116,9 @@ Kitbag asks only for what the tools you use need.
 
 | Permission | Used for |
 |:--|:--|
-| Accessibility | Pasting, snippets, the keyboard lock and hiding companion app windows |
+| Accessibility | Pasting, snippets, moving windows, the keyboard lock and hiding companion app windows |
+| Desktop, Documents and Downloads | Finding files by name in Search |
+| Automation | Switching dark mode and emptying the Trash from Search, reading the Finder's folder and selection for Search, and removing apps with Uninstaller |
 | Input Monitoring | Hearing the Globe key for Dictation |
 | Microphone and Speech Recognition | Dictation |
 | Camera | Mirror, and scanning QR codes |
@@ -102,7 +126,7 @@ Kitbag asks only for what the tools you use need.
 
 ## Privacy
 
-Your data stays on your Mac. QR codes are read locally, and nothing from the camera is saved.
+Your data stays on your Mac. Search reads file names, never what is in the files, and keeps that list in memory only. QR codes are read locally, and nothing from the camera is saved.
 
 Authenticator accounts and backup keys are kept in an encrypted file in `Application Support/Kitbag`, sealed with AES-256-GCM under a key tied to this Mac's hardware. That means:
 
@@ -113,14 +137,14 @@ Kitbag goes online for things such as update checks, speed tests and downloads y
 
 ## Build from source
 
-You need the Xcode Command Line Tools with Swift 6, and Rust for the [TinyASR](https://github.com/dkaraush/tinyasr) speech engine:
+The interface is SwiftUI (`App`, `Core`, `Tools`). The work behind it is Rust (`Rust/core`), which Swift calls through [UniFFI](https://github.com/mozilla/uniffi-rs); Swift keeps only what needs a macOS framework, such as the clipboard, recording and picture formats. You need the Xcode Command Line Tools with Swift 6, and Rust:
 
 ```sh
 brew install rustup
 /opt/homebrew/opt/rustup/bin/rustup default stable
 ```
 
-To build without that engine, run `TINYASR=0 ./scripts/build.sh`. Releases are universal, so `scripts/release.sh` also needs `rustup target add x86_64-apple-darwin`.
+To build without the [TinyASR](https://github.com/dkaraush/tinyasr) speech engine, run `TINYASR=0 ./scripts/build.sh`. Releases are universal, so `scripts/release.sh` also needs `rustup target add x86_64-apple-darwin`.
 
 ```sh
 git clone https://github.com/irahuldutta02/kitbag.git
@@ -128,7 +152,7 @@ cd kitbag
 ./scripts/build.sh
 ```
 
-The disk image is written to `release/`. Run `./scripts/setup-signing.sh` once first, so macOS keeps your permissions between builds.
+The disk image is written to `release/`. To use `swift build` directly, run `./scripts/build-core.sh` first, and again after changing anything in `Rust/`; test that part with `cargo test` in `Rust/`. Run `./scripts/setup-signing.sh` once first, so macOS keeps your permissions between builds.
 
 ## Author
 

@@ -33,7 +33,7 @@ public final class AuthenticatorTool: KitbagTool {
         id: "authenticator", title: "Authenticator accounts",
         export: { interactive in
           if model.locked && interactive { model.unlock(interactive: true) }
-          return model.locked || model.entries.isEmpty ? nil : try model.exportBackup()
+          return model.locked || model.entries.isEmpty ? nil : model.exportBackup()
         },
         restore: { data in
           if model.locked { model.unlock(interactive: true) }

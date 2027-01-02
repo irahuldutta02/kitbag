@@ -82,10 +82,15 @@ final class TypingWatcher: ObservableObject {
   }
 
   private func expand(_ snippet: Snippet) {
+    for _ in snippet.keyword { Self.press(kVK_Delete) }
+    Self.insert(snippet)
+  }
+
+  /// Puts a snippet's text where the cursor is, in the app in front.
+  static func insert(_ snippet: Snippet) {
     let renderer = SnippetRenderer(clipboard: NSPasteboard.general.string(forType: .string) ?? "")
     let (text, back) = renderer.render(snippet.text)
 
-    for _ in snippet.keyword { Self.press(kVK_Delete) }
     // Typed directly when short; multi-line text is pasted, so its returns don't send a message.
     if text.utf16.count <= 100, !text.contains(where: { $0.isNewline || $0 == "\t" }) {
       Self.type(text)

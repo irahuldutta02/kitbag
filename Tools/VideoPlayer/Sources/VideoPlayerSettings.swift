@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import KitbagCore
 
 // MARK: - Enums
 
@@ -204,74 +205,19 @@ public enum BrowserDiscovery {
 
 // MARK: - Recent Video Entry
 
-public struct RecentVideo: Codable, Identifiable, Equatable, Sendable {
+extension RecentVideo: Identifiable {
   public var id: String { path }
-  public let path: String
-  public var name: String
-  public var position: Double
-  public var duration: Double
-  public var lastPlayedAt: Date
 
   public var progress: Double {
     guard duration > 0 else { return 0 }
     return min(max(position / duration, 0), 1)
   }
 
-  public var canResume: Bool {
-    duration > 0 && position > 15 && position < duration - 30
-  }
-
-  public init(
-    path: String, name: String, position: Double, duration: Double, lastPlayedAt: Date = Date()
-  ) {
-    self.path = path
-    self.name = name
-    self.position = position
-    self.duration = duration
-    self.lastPlayedAt = lastPlayedAt
-  }
+  public var canResume: Bool { canResumeVideo(position: position, duration: duration) }
 }
 
-// MARK: - Snapshot & Patch DTOs (Thread-Safe for HTTP Server)
-
-public struct VideoPlayerConfigSnapshot: Codable, Equatable, Sendable {
-  public var configVersion: Int
-  public var defaultFolder: String
-  public var defaultQuality: String
-  public var defaultSpeed: Double
-  public var skipSeconds: Int
-  public var preferredAudioLanguage: String
-  public var subtitleBehavior: String
-  public var rememberPosition: Bool
-  public var hardwareAcceleration: Bool
-  public var theme: String
-  public var glassStyle: String
-  public var glassTransparency: Double
-  public var glassBlur: Double
-  public var backgroundDimming: Double
-  public var backgroundPreset: String
-  public var customBackgroundPath: String
-  public var subtitleSize: String
-  public var subtitleStyle: String
-  public var port: Int
-  public var serverMode: String
-  public var customFFmpegPath: String
-}
-
-public struct WebConfigPatch: Codable, Sendable {
-  public var theme: String?
-  public var glassStyle: String?
-  public var glassTransparency: Double?
-  public var glassBlur: Double?
-  public var backgroundDimming: Double?
-  public var backgroundPreset: String?
-  public var customBackgroundPath: String?
-  public var subtitleSize: String?
-  public var subtitleStyle: String?
-  public var defaultQuality: String?
-  public var defaultSpeed: Double?
-  public var skipSeconds: Int?
-}
+/// The settings as the server and its page see them.
+public typealias VideoPlayerConfigSnapshot = PlayerConfig
 
 // MARK: - Settings Store
 
@@ -533,13 +479,7 @@ public final class VideoPlayerSettings: ObservableObject {
     serverMode =
       defaults.string(forKey: Key.serverMode).flatMap(ServerMode.init(rawValue:)) ?? .onDemand
     customFFmpegPath = defaults.string(forKey: Key.customFFmpegPath) ?? ""
-    if let data = defaults.data(forKey: Key.recents),
-      let decoded = try? JSONDecoder().decode([RecentVideo].self, from: data)
-    {
-      recents = decoded
-    } else {
-      recents = []
-    }
+    recents = readRecentVideos(data: defaults.data(forKey: Key.recents) ?? Data())
   }
 
   public static func clampPort(_ p: Int) -> Int {
@@ -548,11 +488,11 @@ public final class VideoPlayerSettings: ObservableObject {
 
   public func snapshot() -> VideoPlayerConfigSnapshot {
     VideoPlayerConfigSnapshot(
-      configVersion: configVersion,
+      configVersion: Int64(configVersion),
       defaultFolder: defaultFolder,
       defaultQuality: defaultQuality.rawValue,
       defaultSpeed: defaultSpeed,
-      skipSeconds: skipSeconds,
+      skipSeconds: Int64(skipSeconds),
       preferredAudioLanguage: preferredAudioLanguage,
       subtitleBehavior: subtitleBehavior.rawValue,
       rememberPosition: rememberPosition,
@@ -566,57 +506,35 @@ public final class VideoPlayerSettings: ObservableObject {
       customBackgroundPath: customBackgroundPath,
       subtitleSize: subtitleSize.rawValue,
       subtitleStyle: subtitleStyle.rawValue,
-      port: port,
+      port: Int64(port),
       serverMode: serverMode.rawValue,
-      customFFmpegPath: customFFmpegPath
+      customFfmpegPath: customFFmpegPath
     )
   }
 
-  /// Applies changes pushed from the web UI appearance popover, keeping Kitbag Settings in sync.
-  public func apply(patch: WebConfigPatch) {
+  /// Takes over what the page's appearance panel can change, keeping Kitbag's Settings in step.
+  public func apply(_ config: VideoPlayerConfigSnapshot) {
     suppressNotify = true
     defer {
       suppressNotify = false
       bump()
     }
-    if let t = patch.theme.flatMap(PlayerTheme.init(rawValue:)) { theme = t }
-    if let g = patch.glassStyle.flatMap(PlayerGlassStyle.init(rawValue:)) { glassStyle = g }
-    if let a = patch.glassTransparency { glassTransparency = min(max(a, 0), 100) }
-    if let b = patch.glassBlur { glassBlur = min(max(b, 0), 60) }
-    if let d = patch.backgroundDimming { backgroundDimming = min(max(d, 0), 85) }
-    if let bg = patch.backgroundPreset.flatMap(BackgroundPreset.init(rawValue:)) {
-      backgroundPreset = bg
-    }
-    if let img = patch.customBackgroundPath { customBackgroundPath = img }
-    if let ss = patch.subtitleSize.flatMap(SubtitleSize.init(rawValue:)) { subtitleSize = ss }
-    if let st = patch.subtitleStyle.flatMap(SubtitleStyle.init(rawValue:)) { subtitleStyle = st }
-    if let q = patch.defaultQuality.flatMap(VideoQuality.init(rawValue:)) { defaultQuality = q }
-    if let sp = patch.defaultSpeed, Self.speedOptions.contains(sp) { defaultSpeed = sp }
-    if let sk = patch.skipSeconds, Self.skipOptions.contains(sk) { skipSeconds = sk }
+    theme = PlayerTheme(rawValue: config.theme) ?? theme
+    glassStyle = PlayerGlassStyle(rawValue: config.glassStyle) ?? glassStyle
+    glassTransparency = config.glassTransparency
+    glassBlur = config.glassBlur
+    backgroundDimming = config.backgroundDimming
+    backgroundPreset = BackgroundPreset(rawValue: config.backgroundPreset) ?? backgroundPreset
+    customBackgroundPath = config.customBackgroundPath
+    subtitleSize = SubtitleSize(rawValue: config.subtitleSize) ?? subtitleSize
+    subtitleStyle = SubtitleStyle(rawValue: config.subtitleStyle) ?? subtitleStyle
+    defaultQuality = VideoQuality(rawValue: config.defaultQuality) ?? defaultQuality
+    defaultSpeed = config.defaultSpeed
+    skipSeconds = Int(config.skipSeconds)
   }
 
-  public func recordProgress(path: String, position: Double, duration: Double) {
-    guard !path.isEmpty else { return }
-    let cleanPath = VideoMediaEngine.expandPath(path)
-    let name = URL(fileURLWithPath: cleanPath).lastPathComponent
-    let savedPos: Double
-    if !rememberPosition {
-      savedPos = 0
-    } else if duration > 0 && position > 15 && position < duration - 30 {
-      savedPos = position
-    } else {
-      savedPos = 0
-    }
-
-    var updated = recents.filter { $0.path != cleanPath }
-    updated.insert(
-      RecentVideo(
-        path: cleanPath, name: name, position: savedPos, duration: max(0, duration),
-        lastPlayedAt: Date()),
-      at: 0
-    )
-    if updated.count > 20 { updated = Array(updated.prefix(20)) }
-    recents = updated
+  public func setRecents(_ list: [RecentVideo]) {
+    recents = list
     persistRecents()
   }
 
@@ -647,7 +565,7 @@ public final class VideoPlayerSettings: ObservableObject {
   }
 
   private func persistRecents() {
-    if let data = try? JSONEncoder().encode(recents) {
+    if let data = try? writeRecentVideos(recents: recents) {
       defaults.set(data, forKey: Key.recents)
     }
   }

@@ -11,16 +11,19 @@ import FileShelf
 import KeyboardCleaner
 import KitbagCore
 import Mirror
+import QuickSearch
 import ScriptRunner
 import Snippets
 import SpeedTest
 import SystemMonitor
 import TypingPractice
+import Uninstaller
 import VideoPlayer
 
 /// The one place tools are registered. Add a new tool's descriptor here.
 enum AllTools {
   @MainActor static let descriptors: [ToolDescriptor] = [
+    QuickSearchTool.descriptor,
     FileShelfTool.descriptor,
     ClipboardTool.descriptor,
     AuthenticatorTool.descriptor,
@@ -34,6 +37,7 @@ enum AllTools {
     TypingPracticeTool.descriptor,
     KeyboardCleanerTool.descriptor,
     SnippetsTool.descriptor,
+    UninstallerTool.descriptor,
     DevToolsTool.descriptor,
     PortManagerTool.descriptor,
     BlipTool.descriptor,

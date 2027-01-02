@@ -3,7 +3,7 @@
 # Env: SIGN_IDENTITY (default "-" = ad-hoc), NOTARIZE=1 + NOTARY_PROFILE (notarytool keychain profile),
 #      ARCHS (default: this Mac's own architecture; scripts/release.sh builds "arm64 x86_64"),
 #      JOBS (parallel compile jobs, default: half the CPU cores so the Mac stays responsive),
-#      TINYASR=0 (leave out the TinyASR speech engine, which needs Rust to build).
+#      TINYASR=0 (leave out the TinyASR speech engine, built from Rust sources on GitHub).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,6 +44,9 @@ fi
 log "Cleaning old output"
 rm -rf "$BUILD" "$DMG"
 mkdir -p "$BUILD" "$RELEASE"
+
+log "Building the Rust core"
+ARCHS="$ARCHS" scripts/build-core.sh
 
 TINYASR="${TINYASR:-1}"
 if [[ "$TINYASR" == 1 ]]; then

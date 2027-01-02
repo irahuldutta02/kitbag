@@ -1,12 +1,12 @@
 import AppKit
-import CryptoKit
 import ImageIO
+import KitbagCore
 
-enum ClipKind: String, Codable { case text, image, files }
+typealias ClipKind = ClipType
 
 /// One remembered copy. Small enough to keep in memory; anything heavy (rich text, images, very
 /// long text) sits in a payload file next to the index and is read only when pasted or previewed.
-struct ClipItem: Codable, Identifiable, Equatable {
+struct ClipItem: Identifiable, Equatable {
   let id: UUID
   let kind: ClipKind
   /// What is shown and searched: the text itself (shortened if huge), file paths, or an image label.
@@ -43,6 +43,21 @@ struct ClipItem: Codable, Identifiable, Equatable {
   }
 }
 
+extension ClipItem {
+  init(_ r: ClipRecord) {
+    self.init(
+      id: UUID(uuidString: r.id) ?? UUID(), kind: r.kind, text: r.text, hash: r.hash,
+      date: Date(timeIntervalSinceReferenceDate: r.date), pinned: r.pinned, app: r.app, hasPayload: r.hasPayload,
+      detail: r.detail)
+  }
+
+  var record: ClipRecord {
+    ClipRecord(
+      id: id.uuidString, kind: kind, text: text, hash: hash, date: date.timeIntervalSinceReferenceDate,
+      pinned: pinned, app: app, hasPayload: hasPayload, detail: detail)
+  }
+}
+
 /// What was just read off the pasteboard, before it becomes an item.
 struct ClipCapture {
   let kind: ClipKind
@@ -53,10 +68,8 @@ struct ClipCapture {
   let detail: String?
 
   var hash: String {
-    var h = SHA256()
-    h.update(data: Data(kind.rawValue.utf8))
-    if kind == .image, let d = payload.values.first { h.update(data: d) } else { h.update(data: Data(text.utf8)) }
-    return h.finalize().map { String(format: "%02x", $0) }.joined()
+    let image = kind == .image ? payload.values.first : nil
+    return clipHash(kind: kind, content: image ?? Data(text.utf8))
   }
 }
 

@@ -2,21 +2,12 @@ import AVFoundation
 import AppKit
 import CoreText
 import Foundation
+import KitbagCore
 import PDFKit
 import UniformTypeIdentifiers
 
-/// Everything that is not an image or PDF: documents, audio, video, SVG and zip.
+/// Everything that is not an image or PDF: documents, audio, video and SVG.
 extension Converter {
-  // MARK: Zip (any file or folder)
-
-  static func zipItem(_ url: URL, into dir: URL) throws -> URL {
-    let name = url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-      ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
-    let out = unique(dir, name.isEmpty ? "Archive" : name, "zip")
-    try run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", url.path, out.path])
-    return out
-  }
-
   // MARK: SVG
 
   /// Draws a vector image (SVG) with AppKit, up to 2048 px on its longer side.
@@ -137,33 +128,33 @@ extension Converter {
 
   // MARK: Audio and video
 
-  static func convertMedia(_ url: URL, to format: ConvertFormat, into dir: URL) throws -> URL {
+  static func convertMedia(_ url: URL, to format: ConvertFormat, into dir: URL, cancel: CancelFlag? = nil) throws -> URL {
     let base = url.deletingPathExtension().lastPathComponent
     let out = unique(dir, base, format.ext)
     switch format {
     case .m4a:
-      try export(url, preset: AVAssetExportPresetAppleM4A, type: .m4a, to: out)
+      try export(url, preset: AVAssetExportPresetAppleM4A, type: .m4a, to: out, cancel: cancel)
     case .mp4, .mov:
       try export(
-        url, preset: AVAssetExportPresetHighestQuality, type: format == .mp4 ? .mp4 : .mov, to: out)
+        url, preset: AVAssetExportPresetHighestQuality, type: format == .mp4 ? .mp4 : .mov, to: out,
+        cancel: cancel)
     case .wav, .aiff:
       var source = url
       var scratch: URL?
       defer { if let scratch { try? FileManager.default.removeItem(at: scratch) } }
       if kind(of: url) == .video {  // take the sound track first
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("kitbag-\(UUID().uuidString).m4a")
-        try export(url, preset: AVAssetExportPresetAppleM4A, type: .m4a, to: tmp)
+        try export(url, preset: AVAssetExportPresetAppleM4A, type: .m4a, to: tmp, cancel: cancel)
         scratch = tmp
         source = tmp
       }
-      let args = format == .wav ? ["-f", "WAVE", "-d", "LEI16"] : ["-f", "AIFF", "-d", "BEI16"]
-      try run("/usr/bin/afconvert", args + [source.path, out.path])
+      try backend { try convertSound(path: source.path, to: out.path, wav: format == .wav) }
     default: throw ConvertError.unreadable
     }
     return out
   }
 
-  private static func export(_ url: URL, preset: String, type: AVFileType, to out: URL) throws {
+  private static func export(_ url: URL, preset: String, type: AVFileType, to out: URL, cancel: CancelFlag?) throws {
     let asset = AVURLAsset(url: url)
     guard let session = AVAssetExportSession(asset: asset, presetName: preset),
       session.supportedFileTypes.contains(type)
@@ -174,9 +165,9 @@ extension Converter {
     session.exportAsynchronously { done.signal() }
     // Waits in short turns so a cancelled conversion stops the export instead of letting it run on.
     while done.wait(timeout: .now() + 0.2) == .timedOut {
-      if Task.isCancelled { session.cancelExport() }
+      if cancel?.isCancelled() == true { session.cancelExport() }
     }
-    if Task.isCancelled {
+    if cancel?.isCancelled() == true {
       try? FileManager.default.removeItem(at: out)
       throw CancellationError()
     }
@@ -185,24 +176,51 @@ extension Converter {
       throw ConvertError.writeFailed(session.error?.localizedDescription ?? String(localized: "export failed"))
     }
   }
+}
 
-  // MARK: Helper
+/// What Rust calls for each file.
+final class ShelfConverter: FileConverter {
+  private let request: ConvertRequest
+  private let options: ConvertOptions
 
-  /// Runs a system tool and waits. A failing exit code becomes a conversion error.
-  private static func run(_ tool: String, _ args: [String]) throws {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: tool)
-    p.arguments = args
-    let err = Pipe()
-    p.standardError = err
-    p.standardOutput = FileHandle.nullDevice
-    do { try p.run() } catch { throw ConvertError.writeFailed(error.localizedDescription) }
-    let message = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    guard p.terminationStatus == 0 else {
-      let why = String(decoding: message, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-      if let out = args.last { try? FileManager.default.removeItem(atPath: out) }
-      throw ConvertError.writeFailed(why.isEmpty ? String(localized: "conversion failed") : String(why.suffix(120)))
+  init(_ request: ConvertRequest, _ options: ConvertOptions) {
+    self.request = request
+    self.options = options
+  }
+
+  func convert(source: String, folder: String, suffix: String) throws -> [String] {
+    try rustErrors {
+      let url = URL(fileURLWithPath: source), dir = URL(fileURLWithPath: folder, isDirectory: true)
+      switch request {
+      case .format(let format):
+        return try Converter.convert(url, to: format, options: options, into: dir).map(\.path)
+      case .compress, .cleanOnly:
+        let tag = options.compress != nil ? "compressed" : "clean"
+        return [try Converter.optimize(url, options: options, suffix: suffix.isEmpty ? "" : suffix + tag, into: dir).path]
+      case .mergePDF: return []
+      }
     }
+  }
+
+  func merge(sources: [String], folder: String) throws -> MergedFile {
+    try rustErrors {
+      let merged = try Converter.merge(
+        sources.map { URL(fileURLWithPath: $0) }, into: URL(fileURLWithPath: folder, isDirectory: true),
+        cancel: options.cancel)
+      return MergedFile(path: merged.output.path, skipped: merged.skipped)
+    }
+  }
+
+  func trash(path: String) throws -> String {
+    try rustErrors {
+      var trashed: NSURL?
+      try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
+      return trashed?.path ?? ""
+    }
+  }
+
+  /// Rust gets every error as the words to show.
+  private func rustErrors<T>(_ work: () throws -> T) throws -> T {
+    do { return try work() } catch { throw FileError.Failed(message: error.localizedDescription) }
   }
 }

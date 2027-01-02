@@ -23,15 +23,41 @@ public protocol KitbagTool: AnyObject {
   func receiveFileSenders(_ senders: [FileSender])
   /// Tools that want a quick on/off switch in the Apps tab. The manager passes them to every tool.
   func receiveToolSwitches(_ switches: [ToolSwitch])
+  /// What this tool adds to the launcher. Asked for each time the launcher opens.
+  var searchItems: [SearchItem] { get }
+  /// For the launcher: how to ask what all running tools offer.
+  func receiveSearchSource(_ source: @escaping @MainActor () -> SearchSource)
   /// The user just switched this tool on (a switch, or opening it from the Apps grid), as opposed to
   /// it starting with the app. Tools that run a service (Video Player's server) can start it here.
   func switchedOnByUser()
+  /// Whether the tool is at work right now, which can differ from being switched on: Video Player may
+  /// be on while its server isn't running.
+  var activity: ToolActivity { get }
+  /// Starts what `activity` reports, for a tool that is switched on but idle.
+  func startService()
+  /// Stops it. Return false if the way to stop is to switch the tool off.
+  func stopService() -> Bool
   /// For tools whose descriptor sets `ownsWindow`: show (or bring forward) that window.
   func openWindow()
   /// For tools whose descriptor sets `standalone`: a new copy of the app, for one tab.
   func makeAppTab() -> (any AppTab)?
   /// What this tool adds to a Kitbag backup, beyond its settings.
   var backupSections: [BackupSection] { get }
+}
+
+/// What a tool is doing at the moment.
+public struct ToolActivity: Equatable {
+  public let isRunning: Bool
+  /// A few words that say more than "Running", such as how long is left; or why it isn't running.
+  public let detail: String?
+  public init(isRunning: Bool, detail: String? = nil) {
+    self.isRunning = isRunning
+    self.detail = detail
+  }
+  public static let stopped = ToolActivity(isRunning: false)
+  public var label: String {
+    detail ?? (isRunning ? String(localized: "Running") : String(localized: "Not running"))
+  }
 }
 
 /// An extra control a tool puts on its Apps row. It gets whether the tool is on, and its switch.
@@ -48,14 +74,23 @@ public struct ToolSwitch: Identifiable {
   /// Why the tool couldn't start, if it failed.
   public let error: String?
   public let set: @MainActor (Bool) -> Void
+  /// Asked for whenever it is shown, as it changes by itself.
+  public let activity: @MainActor () -> ToolActivity
+  public let start: @MainActor () -> Void
+  public let stop: @MainActor () -> Void
   /// The tool's own second line and extra control for its Apps row, if it has them.
   public let detail: (@MainActor () -> AnyView)?
   public let accessory: ToolRowAccessory?
   public init(
     id: String, name: LocalizedStringKey, symbol: String, category: String? = nil,
     isOn: Bool, error: String?, detail: (@MainActor () -> AnyView)? = nil,
-    accessory: ToolRowAccessory? = nil, set: @escaping @MainActor (Bool) -> Void
+    accessory: ToolRowAccessory? = nil, activity: @escaping @MainActor () -> ToolActivity,
+    start: @escaping @MainActor () -> Void, stop: @escaping @MainActor () -> Void,
+    set: @escaping @MainActor (Bool) -> Void
   ) {
+    self.activity = activity
+    self.start = start
+    self.stop = stop
     self.detail = detail
     self.accessory = accessory
     self.id = id
@@ -122,7 +157,12 @@ extension KitbagTool {
   public var fileSenders: [FileSender] { [] }
   public func receiveFileSenders(_ senders: [FileSender]) {}
   public func receiveToolSwitches(_ switches: [ToolSwitch]) {}
+  public var searchItems: [SearchItem] { [] }
+  public func receiveSearchSource(_ source: @escaping @MainActor () -> SearchSource) {}
   public func switchedOnByUser() {}
+  public var activity: ToolActivity { ToolActivity(isRunning: true) }
+  public func startService() {}
+  public func stopService() -> Bool { false }
   public func openWindow() {}
   public func makeAppTab() -> (any AppTab)? { nil }
   public var backupSections: [BackupSection] { [] }

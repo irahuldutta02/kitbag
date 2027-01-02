@@ -12,9 +12,8 @@ public final class VideoPlayerModel: ObservableObject {
 
   public let settings: VideoPlayerSettings
   private let defaults: UserDefaults
-  private let engine = VideoMediaEngine()
-  private var server: LocalHTTPServer?
-  private var serverBridge: ServerBridge?
+  /// The web server and everything about videos: Rust/core/src/video_server.rs and video.rs.
+  private let server: VideoServer
   private let hotKey = GlobalHotKey()
   private var hotKeyEnabled = false
   /// False for a model that only serves the Settings page, which must never start the server.
@@ -32,24 +31,28 @@ public final class VideoPlayerModel: ObservableObject {
   @Published public private(set) var isStarting = false
   @Published public private(set) var isInstallingFFmpeg = false
   @Published public var errorMessage: String?
+  /// The server couldn't be started the last time it was asked to.
+  @Published private(set) var startFailed = false
   @Published public var dropTargeted = false
 
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    self.settings = VideoPlayerSettings(defaults: defaults)
+    let settings = VideoPlayerSettings(defaults: defaults)
+    self.settings = settings
     self.shortcut = KeyShortcut.load(
       from: defaults, prefix: Self.shortcutPrefix, default: nil)
 
-    let bridge = ServerBridge(
-      initialConfig: settings.snapshot(),
-      initialRecents: settings.recents
-    )
-    bridge.owner = self
-    self.serverBridge = bridge
-    self.server = LocalHTTPServer(engine: engine, delegate: bridge)
+    let host = ServerHost()
+    let caches =
+      FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+      ?? FileManager.default.temporaryDirectory
+    server = VideoServer(
+      host: host, cacheFolder: caches.appendingPathComponent("Kitbag/VideoPlayer", isDirectory: true).path,
+      config: settings.snapshot(), recents: settings.recents)
+    host.owner = self
 
-    settings.onChange = { [weak self, weak bridge] snap in
-      bridge?.updateConfig(snap)
+    settings.onChange = { [weak self] snap in
+      self?.server.setConfig(config: snap)
       self?.objectWillChange.send()
     }
     settings.onServerConfigChange = { [weak self] in
@@ -77,14 +80,14 @@ public final class VideoPlayerModel: ObservableObject {
     started = false
     hotKey.unregister()
     hotKeyEnabled = false
-    server?.stop()
+    server.stop()
     stats = .stopped
   }
 
   public func refresh() {
     refreshBrowsers()
     refreshFFmpeg()
-    serverBridge?.updateRecents(settings.recents)
+    server.setRecents(recents: settings.recents)
   }
 
   // MARK: - Destination Browser
@@ -129,9 +132,7 @@ public final class VideoPlayerModel: ObservableObject {
   public func ensureServerRunning(keepAlive: Bool = false) async -> UInt16? {
     // A model that only serves the Settings page must never start the server.
     guard started else { return nil }
-    if let server, server.isRunning, server.currentPort > 0 {
-      return server.currentPort
-    }
+    if let port = server.port() { return port }
     // A second caller (switch-on plus open-in-browser) joins the start in progress; starting twice
     // would stop the first listener.
     if let pending = startTask { return await pending.value }
@@ -144,18 +145,19 @@ public final class VideoPlayerModel: ObservableObject {
   private var startTask: Task<UInt16?, Never>?
 
   private func startServer(keepAlive: Bool) async -> UInt16? {
-    guard let server else { return nil }
     isStarting = true
+    startFailed = false
     errorMessage = nil
     defer { isStarting = false }
 
     do {
-      let port = try await server.start(port: UInt16(settings.port))
+      let port = try backend { try server.start(port: UInt16(settings.port)) }
       if settings.serverMode == .onDemand && !keepAlive {
-        server.scheduleAutoStopIfNeeded(graceSeconds: 45)
+        server.stopWhenIdle(seconds: 45)
       }
       return port
     } catch {
+      startFailed = true
       errorMessage = "Port \(settings.port) couldn't be opened (\(error.localizedDescription)). Try another port in Settings."
       return nil
     }
@@ -172,21 +174,21 @@ public final class VideoPlayerModel: ObservableObject {
   }
 
   public func stopServer() {
-    server?.stop()
+    server.stop()
     stats = .stopped
     errorMessage = nil
   }
 
   private func handleServerConfigChange() {
-    guard started, let server else { return }
+    guard started else { return }
     if settings.serverMode == .alwaysOn {
-      if !server.isRunning || Int(server.currentPort) != settings.port {
+      if server.port().map(Int.init) != settings.port {
         Task {
           server.stop()
           _ = await ensureServerRunning()
         }
       }
-    } else if server.isRunning && Int(server.currentPort) != settings.port {
+    } else if let port = server.port(), Int(port) != settings.port {
       Task {
         server.stop()
         _ = await ensureServerRunning()
@@ -234,7 +236,7 @@ public final class VideoPlayerModel: ObservableObject {
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
-    let current = VideoMediaEngine.expandPath(settings.defaultFolder)
+    let current = expandVideoPath(path: settings.defaultFolder, fallback: "")
     if FileManager.default.fileExists(atPath: current) {
       panel.directoryURL = URL(fileURLWithPath: current)
     }
@@ -281,7 +283,7 @@ public final class VideoPlayerModel: ObservableObject {
 
   @discardableResult
   public func handleDroppedURLs(_ urls: [URL]) -> Bool {
-    if let video = urls.first(where: { VideoMediaEngine.isVideoPath($0.path) }) {
+    if let video = urls.first(where: { isVideoPath(path: $0.path) }) {
       openPlayer(filePath: video.path, autoPlay: false)
       return true
     }
@@ -327,22 +329,14 @@ public final class VideoPlayerModel: ObservableObject {
       switch kind {
       case "subtitle":
         panel.title = "Choose a Subtitle File"
-        panel.allowedContentTypes = VideoMediaEngine.subtitleExtensions.compactMap {
-          UTType(filenameExtension: String($0.dropFirst()))
-        }
+        panel.allowedContentTypes = subtitleExtensions().compactMap { UTType(filenameExtension: $0) }
       case "image":
         panel.title = "Choose a Background Image"
         panel.allowedContentTypes = [.image]
       default:
         panel.title = "Choose a Video File"
-        var types: [UTType] = [.movie, .video]
-        for ext in VideoMediaEngine.videoExtensions {
-          if let t = UTType(filenameExtension: String(ext.dropFirst())) {
-            types.append(t)
-          }
-        }
-        panel.allowedContentTypes = types
-        let defaultDir = VideoMediaEngine.expandPath(settings.defaultFolder)
+        panel.allowedContentTypes = [.movie, .video] + videoExtensions().compactMap { UTType(filenameExtension: $0) }
+        let defaultDir = expandVideoPath(path: settings.defaultFolder, fallback: "")
         if FileManager.default.fileExists(atPath: defaultDir) {
           panel.directoryURL = URL(fileURLWithPath: defaultDir)
         }
@@ -360,7 +354,7 @@ public final class VideoPlayerModel: ObservableObject {
   public func refreshFFmpeg() {
     let custom = settings.customFFmpegPath
     Task.detached(priority: .utility) {
-      let status = VideoMediaEngine.checkFFmpeg(customFFmpegPath: custom)
+      let status = checkFfmpeg(custom: custom)
       await MainActor.run { [weak self] in
         self?.ffmpegStatus = status
         self?.ffmpegChecked = true
@@ -393,22 +387,15 @@ public final class VideoPlayerModel: ObservableObject {
 
   // MARK: - Recents & Progress
 
-  public func syncProgress(path: String, position: Double, duration: Double) {
-    guard position.isFinite, duration.isFinite else { return }
-    let limit = VideoMediaEngine.maxSeconds
-    settings.recordProgress(path: path, position: min(max(position, 0), limit), duration: min(max(duration, 0), limit))
-    serverBridge?.updateRecents(settings.recents)
-  }
-
   public func clearRecents() {
     settings.clearRecents()
-    serverBridge?.updateRecents([])
+    server.setRecents(recents: [])
     Toast.shared.show("Cleared recent videos and saved positions.")
   }
 
   public func removeRecent(_ item: RecentVideo) {
     settings.removeRecent(path: item.path)
-    serverBridge?.updateRecents(settings.recents)
+    server.setRecents(recents: settings.recents)
   }
 
   // MARK: - Global Shortcut
@@ -443,117 +430,72 @@ public final class VideoPlayerModel: ObservableObject {
     if pause { hotKey.unregister() } else { registerShortcut() }
   }
 
-  // MARK: - Internal bridge updates
+  // MARK: - From the server
 
-  fileprivate func applyPatchFromServer(_ patch: WebConfigPatch) {
-    settings.apply(patch: patch)
+  fileprivate func store(_ config: VideoPlayerConfigSnapshot) {
+    settings.apply(config)
+    server.patchApplied(config: settings.snapshot())
   }
 
-  fileprivate func updateStats(_ newStats: ServerStats) {
-    stats = newStats
+  fileprivate func updateStats(_ newStats: ServerStats) { stats = newStats }
+}
+
+// MARK: - What only the app can do for the server
+
+/// Called from the server's own threads, so waiting here holds up one request and nothing else.
+private final class ServerHost: PlayerHost, @unchecked Sendable {
+  @MainActor weak var owner: VideoPlayerModel?
+
+  private func onMain(_ work: @escaping @MainActor (VideoPlayerModel) -> Void) {
+    // In the order the server sent them, unlike tasks.
+    DispatchQueue.main.async { MainActor.assumeIsolated { if let owner = self.owner { work(owner) } } }
+  }
+
+  func statsChanged(stats: ServerStats) { onMain { $0.updateStats(stats) } }
+  func settingsChanged(config: PlayerConfig) { onMain { $0.store(config) } }
+  func recentsChanged(recents: [RecentVideo]) { onMain { $0.settings.setRecents(recents) } }
+  func log(event: String) { Diagnostics.event("videoplayer.stream", event) }
+
+  func pickFile(kind: String) -> String? {
+    final class Box: @unchecked Sendable { var path: String? }
+    let (box, done) = (Box(), DispatchSemaphore(value: 0))
+    Task { @MainActor in
+      box.path = await owner?.pickFile(kind: kind)
+      done.signal()
+    }
+    done.wait()
+    return box.path
+  }
+
+  func wallpaperPath() -> String? {
+    DispatchQueue.main.sync {
+      (NSScreen.main ?? NSScreen.screens.first).flatMap { NSWorkspace.shared.desktopImageURL(for: $0)?.path }
+    }
+  }
+
+  /// Uses macOS's own decoders, which know HEIC and every other format a wallpaper can have.
+  func renderImage(path: String, side: UInt32, quality: Double) -> Data? {
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: Int(side),
+    ]
+    let data = NSMutableData()
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+      let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+    return CGImageDestinationFinalize(out) ? data as Data : nil
   }
 }
 
-// MARK: - Thread-Safe Delegate Bridge
+public typealias FFmpegStatus = FfmpegStatus
 
-private final class ServerBridge: LocalVideoServerDelegate, @unchecked Sendable {
-  private let lock = NSLock()
-  private var config: VideoPlayerConfigSnapshot
-  private var recents: [RecentVideo]
-  /// Patches from the page that the model hasn't applied yet. While any are pending, snapshots from
-  /// the model are older than what the page asked for and must not overwrite it.
-  private var pendingPatches = 0
-  weak var owner: VideoPlayerModel?
+extension FfmpegStatus {
+  public var isReady: Bool { ffmpegPath != nil && ffprobePath != nil }
+}
 
-  init(initialConfig: VideoPlayerConfigSnapshot, initialRecents: [RecentVideo]) {
-    self.config = initialConfig
-    self.recents = initialRecents
-  }
-
-  func updateConfig(_ snap: VideoPlayerConfigSnapshot) {
-    lock.lock()
-    if pendingPatches == 0 { config = snap }
-    lock.unlock()
-  }
-
-  /// Called on the main actor after a patch is applied; the last one brings the bridge back in step with the model.
-  private func patchApplied(_ snapshot: VideoPlayerConfigSnapshot?) {
-    lock.lock()
-    pendingPatches = max(0, pendingPatches - 1)
-    if pendingPatches == 0, let snapshot { config = snapshot }
-    lock.unlock()
-  }
-
-  func updateRecents(_ list: [RecentVideo]) {
-    lock.lock()
-    recents = list
-    lock.unlock()
-  }
-
-  func serverConfigSnapshot() -> VideoPlayerConfigSnapshot {
-    lock.lock()
-    defer { lock.unlock() }
-    return config
-  }
-
-  func serverApplyConfigPatch(_ patch: WebConfigPatch) -> VideoPlayerConfigSnapshot {
-    lock.lock()
-    var next = config
-    if let v = patch.theme, PlayerTheme(rawValue: v) != nil { next.theme = v }
-    if let v = patch.glassStyle, PlayerGlassStyle(rawValue: v) != nil { next.glassStyle = v }
-    if let v = patch.glassTransparency { next.glassTransparency = min(max(v, 0), 100) }
-    if let v = patch.glassBlur { next.glassBlur = min(max(v, 0), 60) }
-    if let v = patch.backgroundDimming { next.backgroundDimming = min(max(v, 0), 85) }
-    if let v = patch.backgroundPreset, BackgroundPreset(rawValue: v) != nil {
-      next.backgroundPreset = v
-    }
-    if let v = patch.customBackgroundPath { next.customBackgroundPath = v }
-    if let v = patch.subtitleSize, SubtitleSize(rawValue: v) != nil { next.subtitleSize = v }
-    if let v = patch.subtitleStyle, SubtitleStyle(rawValue: v) != nil { next.subtitleStyle = v }
-    if let v = patch.defaultQuality, VideoQuality(rawValue: v) != nil { next.defaultQuality = v }
-    if let v = patch.defaultSpeed, VideoPlayerSettings.speedOptions.contains(v) {
-      next.defaultSpeed = v
-    }
-    if let v = patch.skipSeconds, VideoPlayerSettings.skipOptions.contains(v) {
-      next.skipSeconds = v
-    }
-    next.configVersion += 1
-    config = next
-    pendingPatches += 1
-    lock.unlock()
-
-    Task { @MainActor [weak self, weak owner] in
-      owner?.applyPatchFromServer(patch)
-      self?.patchApplied(owner?.settings.snapshot())
-    }
-    return next
-  }
-
-  func serverRecents() -> [RecentVideo] {
-    lock.lock()
-    defer { lock.unlock() }
-    return recents
-  }
-
-  func serverRecordProgress(path: String, position: Double, duration: Double) {
-    Task { @MainActor [weak owner] in
-      owner?.syncProgress(path: path, position: position, duration: duration)
-    }
-  }
-
-  func serverPickFile(kind: String) async -> String? {
-    await MainActor.run { owner }?.pickFile(kind: kind)
-  }
-
-  func serverStatsChanged(_ stats: ServerStats) {
-    Task { @MainActor [weak owner] in
-      owner?.updateStats(stats)
-    }
-  }
-
-  func serverDidAutoStop() {
-    Task { @MainActor [weak owner] in
-      owner?.updateStats(.stopped)
-    }
-  }
+extension ServerStats {
+  static let stopped = ServerStats(isRunning: false, port: 0, clientCount: 0, activeStreams: 0)
 }

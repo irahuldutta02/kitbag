@@ -28,6 +28,12 @@ public final class CaffeinateTool: KitbagTool {
 
   public func switchedOnByUser() { try? CaffeinateModel.shared.begin() }
 
+  public var activity: ToolActivity {
+    let model = CaffeinateModel.shared
+    let left = model.endDate.map { String(localized: "\(CaffeinateModel.remaining($0.timeIntervalSinceNow)) left") }
+    return ToolActivity(isRunning: model.running, detail: left)
+  }
+
   public func stop() { CaffeinateModel.shared.end() }
 
   public func makeMenuView() -> AnyView { AnyView(EmptyView()) }

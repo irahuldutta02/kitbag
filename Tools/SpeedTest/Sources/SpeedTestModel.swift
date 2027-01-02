@@ -5,18 +5,14 @@ import Foundation
 final class SpeedTestModel: ObservableObject {
   enum Phase: Equatable { case idle, ping, download, upload, done, failed }
 
-  // Cloudflare's public speed test endpoints; no account or personal data is sent.
-  static let downURL = "https://speed.cloudflare.com/__down?bytes="
-  static let upURL = "https://speed.cloudflare.com/__up"
-  static let phaseSeconds: TimeInterval = 6
-
   @Published private(set) var phase: Phase = .idle
   @Published private(set) var ping: Double?  // ms
   @Published private(set) var download: Double?  // Mbps
   @Published private(set) var upload: Double?
   @Published private(set) var live: Double = 0
 
-  private var task: Task<Void, Never>?
+  /// The measuring itself: Rust/core/src/speed_test.rs.
+  private var test: SpeedTest?
   /// Identifies the current run: results of a cancelled or replaced run are dropped.
   private var generation = 0
 
@@ -31,13 +27,15 @@ final class SpeedTestModel: ObservableObject {
     live = 0
     generation += 1
     let gen = generation
-    task = Task { await run(gen) }
+    let test = SpeedTest()
+    self.test = test
+    Task { await run(test, gen) }
   }
 
   func cancel() {
     generation += 1
-    task?.cancel()
-    task = nil
+    test?.stop()
+    test = nil
     if isRunning { phase = .idle }
   }
 
@@ -51,60 +49,28 @@ final class SpeedTestModel: ObservableObject {
     live = 0
   }
 
-  private func run(_ gen: Int) async {
-    func current() -> Bool { !Task.isCancelled && gen == generation }
-    let onLive: @Sendable (Double) -> Void = { [weak self] v in
-      Task { @MainActor in
-        if let self, self.generation == gen { self.live = v }
-      }
+  private func run(_ test: SpeedTest, _ gen: Int) async {
+    let listener = ProgressRelay { [weak self] v in
+      if let self, self.generation == gen, self.isRunning { self.live = v }
     }
-    phase = .ping
-    let p = await Self.measurePing()
-    guard current() else { return }
-    guard let p else { return fail() }
+    let addresses = test.addresses()
+    /// Nil when it failed or this run is no longer the current one.
+    func step(_ next: Phase, _ address: String, _ work: @escaping @Sendable () -> Double?) async -> Double? {
+      phase = next
+      live = 0
+      NetworkMonitor.note("Speed test \(next)", address)
+      let result = await Shell.work("speed test") { _ in work() }
+      guard gen == generation else { return nil }
+      if result == nil { phase = .failed }
+      return result
+    }
+    guard let p = await step(.ping, addresses[0], { test.ping() }) else { return }
     ping = p
-
-    phase = .download
-    live = 0
-    var req = URLRequest(url: URL(string: Self.downURL + "50000000")!)
-    req.cachePolicy = .reloadIgnoringLocalCacheData
-    NetworkMonitor.note("Speed test download", req.url?.absoluteString ?? "")
-    let down = await SpeedProbe(onLive: onLive).run(request: req, body: nil, timeout: Self.phaseSeconds)
-    guard current() else { return }
-    guard let d = down else { return fail() }
+    guard let d = await step(.download, addresses[1], { test.download(listener: listener) }) else { return }
     download = d
-
-    phase = .upload
-    live = 0
-    var up = URLRequest(url: URL(string: Self.upURL)!)
-    up.httpMethod = "POST"
-    NetworkMonitor.note("Speed test upload", up.url?.absoluteString ?? "")
-    let body = Data(count: 25_000_000)  // released when this function returns
-    let u = await SpeedProbe(onLive: onLive).run(request: up, body: body, timeout: Self.phaseSeconds)
-    guard current() else { return }
-    guard let u else { return fail() }
+    guard let u = await step(.upload, addresses[2], { test.upload(listener: listener) }) else { return }
     upload = u
     live = 0
     phase = .done
-  }
-
-  private func fail() { phase = .failed }
-
-  /// Median of three small requests, after one warm-up that pays for the TLS handshake.
-  private static func measurePing() async -> Double? {
-    let session = URLSession(configuration: .ephemeral)
-    defer { session.invalidateAndCancel() }
-    guard let url = URL(string: downURL + "0") else { return nil }
-    NetworkMonitor.note("Speed test latency", url.absoluteString)
-    var times: [Double] = []
-    for i in 0..<4 {
-      if Task.isCancelled { return nil }
-      let t0 = Date()
-      guard let (_, response) = try? await session.data(from: url),
-        let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
-      else { return nil }
-      if i > 0 { times.append(Date().timeIntervalSince(t0) * 1000) }
-    }
-    return times.sorted()[1]
   }
 }

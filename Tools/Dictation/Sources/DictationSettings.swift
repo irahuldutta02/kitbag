@@ -1,52 +1,10 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import KitbagCore
 import Speech
 
-/// A global keyboard shortcut: a key plus Carbon modifier flags.
-struct Shortcut: Equatable {
-  var keyCode: UInt32
-  var modifiers: UInt32
-  var label: String
-
-  static let `default` = Shortcut(
-    keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), label: "Space")
-
-  /// The Globe / fn key on its own. It can't be a Carbon hot key, so it is watched separately.
-  static let fn = Shortcut(keyCode: UInt32(kVK_Function), modifiers: 0, label: "fn")
-  var isFn: Bool { keyCode == UInt32(kVK_Function) && modifiers == 0 }
-
-  var display: String {
-    if isFn { return "🌐 fn" }
-    var s = ""
-    if modifiers & UInt32(controlKey) != 0 { s += "⌃" }
-    if modifiers & UInt32(optionKey) != 0 { s += "⌥" }
-    if modifiers & UInt32(shiftKey) != 0 { s += "⇧" }
-    if modifiers & UInt32(cmdKey) != 0 { s += "⌘" }
-    return s + label
-  }
-
-  static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
-    var m: UInt32 = 0
-    if flags.contains(.control) { m |= UInt32(controlKey) }
-    if flags.contains(.option) { m |= UInt32(optionKey) }
-    if flags.contains(.shift) { m |= UInt32(shiftKey) }
-    if flags.contains(.command) { m |= UInt32(cmdKey) }
-    return m
-  }
-
-  /// A readable name for the key of a key-down event.
-  static func label(for event: NSEvent) -> String {
-    let named: [Int: String] = [
-      kVK_Space: "Space", kVK_Return: "Return", kVK_Tab: "Tab", kVK_Delete: "Delete",
-      kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
-      kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
-      kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
-    ]
-    if let n = named[Int(event.keyCode)] { return n }
-    return (event.charactersIgnoringModifiers ?? "?").uppercased()
-  }
-}
+typealias Shortcut = KeyShortcut
 
 /// What the person picked for dictation; saved in UserDefaults.
 @MainActor
@@ -198,7 +156,7 @@ final class DictationSettings: ObservableObject {
       defaults.data(forKey: "helpMeWrite.shortcuts").flatMap { try? JSONDecoder().decode([PromptShortcut].self, from: $0) }
       ?? PromptShortcut.builtIn
     writePreferences = defaults.string(forKey: "helpMeWrite.preferences") ?? ""
-    cleanupPrompt = defaults.string(forKey: "dictation.cleanupPrompt") ?? ClaudeCLI.instructions
+    cleanupPrompt = defaults.string(forKey: "dictation.cleanupPrompt") ?? cleanupInstructions()
     if let code = defaults.object(forKey: "dictation.lockKey") as? Int,
       let mods = defaults.object(forKey: "dictation.lockMods") as? Int,
       let label = defaults.string(forKey: "dictation.lockLabel")
@@ -240,12 +198,12 @@ final class DictationSettings: ObservableObject {
   /// The prompt to send: what the person wrote, or the default when it is blank.
   var effectivePrompt: String {
     let t = cleanupPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    return t.isEmpty ? ClaudeCLI.instructions : t
+    return t.isEmpty ? cleanupInstructions() : t
   }
 
-  var isCustomPrompt: Bool { effectivePrompt != ClaudeCLI.instructions.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var isCustomPrompt: Bool { effectivePrompt != cleanupInstructions().trimmingCharacters(in: .whitespacesAndNewlines) }
 
-  func resetPrompt() { cleanupPrompt = ClaudeCLI.instructions }
+  func resetPrompt() { cleanupPrompt = cleanupInstructions() }
 
   var allowedLanguages: [String] { whisperAllowed.split(separator: ",").map(String.init) }
 

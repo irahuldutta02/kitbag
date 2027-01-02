@@ -121,9 +121,9 @@ struct VideoPlayerSettingsView: View {
         }
       }
       ShortcutRecorderRow(
-        "Shortcut",
+        "Open Video Player",
         current: model.shortcut,
-        defaultShortcut: VideoPlayerModel.defaultShortcut,
+        defaultShortcut: VideoPlayerModel.defaultShortcut, works: model.shortcutWorks,
         onPause: { model.pauseHotKey($0) },
         onSet: { model.setShortcut($0) }
       )

@@ -61,6 +61,9 @@ final class ScriptRunnerModel: ObservableObject {
     return defaultFolder
   }
 
+  /// A script picked in the launcher, opened by the next tab that shows.
+  static var requested: ScriptFile.ID?
+
   static var defaultFolder: URL {
     FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent("Scripts", isDirectory: true)
@@ -69,8 +72,7 @@ final class ScriptRunnerModel: ObservableObject {
   var hasUnsavedChanges: Bool { loadError == nil && selected != nil && text != savedText }
 
   var filtered: [ScriptFile] {
-    let q = search.trimmingCharacters(in: .whitespaces)
-    return q.isEmpty ? scripts : scripts.filter { $0.relativePath.localizedCaseInsensitiveContains(q) }
+    listFilter(scripts, search) { [$0.relativePath] }
   }
 
   /// The selected script's tabs and the one being shown.
@@ -107,6 +109,10 @@ final class ScriptRunnerModel: ObservableObject {
       }
     } else {
       show(scripts.first)
+    }
+    if let id = Self.requested, let script = scripts.first(where: { $0.id == id }) {
+      Self.requested = nil
+      select(script)
     }
   }
 
@@ -344,8 +350,8 @@ final class ScriptRunnerModel: ObservableObject {
     // If the file couldn't be shown in the editor, it can still be run.
     let source = loadError == nil ? text : ""
     let session = RunSession(
-      plan: ScriptLaunch.plan(
-        script: script.url, language: script.language, source: source,
+      plan: planScript(
+        script: script.url.path, interpreter: script.language.interpreter, source: source,
         arguments: arguments(for: script.id)),
       number: replaced?.number ?? open.nextNumber)
     session.onChange = { [weak self] in self?.objectWillChange.send() }
@@ -355,6 +361,7 @@ final class ScriptRunnerModel: ObservableObject {
   }
 
   func stopSelected() { session?.stop() }
+  func stopAll() { allSessions.filter(\.running).forEach { $0.stop() } }
 
   func selectTab(_ index: Int) {
     guard let script = selected, tabs[script.id]?.sessions.indices.contains(index) == true else {

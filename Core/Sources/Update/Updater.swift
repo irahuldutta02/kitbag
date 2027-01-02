@@ -1,7 +1,8 @@
 import AppKit
 import Foundation
 
-/// Finds new Kitbag versions on GitHub, downloads and checks them, and swaps the app in.
+/// Finds new Kitbag versions on GitHub, downloads and checks them, and swaps the app in. The work is
+/// done in Rust/core/src/update.rs; the signature is checked by macOS (`CodeIdentity`).
 ///
 /// Nothing is installed without you pressing a button, every download is checked against a SHA-256
 /// and (when this copy has a stable signature) against the signature of the running app, and the old
@@ -31,17 +32,18 @@ public final class Updater: ObservableObject {
   @Published public private(set) var failedWhileUpdating = false
   @Published public var automatic: Bool { didSet { defaults.set(automatic, forKey: Keys.auto) } }
 
-  public let currentVersion: AppVersion
+  public let currentVersion: String
   public let repo: String
   private let bundleID: String
   private let appURL: URL
   private let defaults: UserDefaults
-  private let fetch: (URLRequest) async throws -> (Data, URLResponse)
+  private let latest: @Sendable (String) async throws -> UpdateRelease
   private let now: () -> Date
   private let workRoot: URL
-  private var staged: (app: URL, release: UpdateRelease, dir: URL)?
+  /// The new app, checked and waiting to take this one's place.
+  private var staged: String?
   private var timer: Timer?
-  private var task: Task<Void, Never>?
+  private var transfer: CancelFlag?
   private var downloadingRelease: UpdateRelease?
   private let requirement: String?
 
@@ -53,16 +55,16 @@ public final class Updater: ObservableObject {
 
   public init(
     bundle: Bundle = .main, defaults: UserDefaults = .standard,
-    fetch: @escaping (URLRequest) async throws -> (Data, URLResponse) = Updater.trustedFetch,
+    latest: @escaping @Sendable (String) async throws -> UpdateRelease = { repo in try await background { try latestRelease(repo: repo) } },
     now: @escaping () -> Date = Date.init,
     workRoot: URL? = nil, requirement: String?? = nil,
-    currentVersion: AppVersion? = nil, repo: String? = nil, appURL: URL? = nil
+    currentVersion: String? = nil, repo: String? = nil, appURL: URL? = nil
   ) {
     self.defaults = defaults
-    self.fetch = fetch
+    self.latest = latest
     self.now = now
     self.currentVersion = currentVersion
-      ?? (bundle.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init) ?? AppVersion("0.0.0")!
+      ?? (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
     self.repo = repo ?? (bundle.infoDictionary?["KitbagUpdateRepo"] as? String) ?? Self.defaultRepo
     bundleID = bundle.bundleIdentifier ?? ""
     self.appURL = appURL ?? bundle.bundleURL
@@ -148,18 +150,19 @@ public final class Updater: ObservableObject {
   public func check(userInitiated: Bool) async {
     guard !isBusy else { return }
     failedWhileUpdating = false
-    guard UpdateTrust.isValidRepo(repo) else {
-      if userInitiated { state = .failed(UpdateError.notConfigured.localizedDescription) }
+    guard let url = updateCheckUrl(repo: repo) else {
+      if userInitiated { state = .failed("Updates aren't set up for this copy of Kitbag.") }
       return
     }
+    NetworkMonitor.note("Update check", url)
     let before = state
     state = .checking
     do {
-      let release = try await latestRelease()
+      let release = try await latest(repo)
       lastChecked = now()
       defaults.set(lastChecked, forKey: Keys.last)
-      if release.version > currentVersion {
-        state = (!userInitiated && skippedVersion == release.versionText) ? .upToDate : .available(release)
+      if isNewerVersion(version: release.version, than: currentVersion) {
+        state = (!userInitiated && skippedVersion == release.version) ? .upToDate : .available(release)
       } else {
         state = .upToDate
       }
@@ -169,40 +172,21 @@ public final class Updater: ObservableObject {
     }
   }
 
-  private func latestRelease() async throws -> UpdateRelease {
-    var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!)
-    request.timeoutInterval = 20
-    NetworkMonitor.note("Update check", request.url?.absoluteString ?? "")
-    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-    request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")  // a generic name; nothing about you
-    let data: Data, response: URLResponse
-    do { (data, response) = try await fetch(request) } catch { throw UpdateError.network(error.localizedDescription) }
-    if let http = response as? HTTPURLResponse {
-      switch http.statusCode {
-      case 200: break
-      case 404: throw UpdateError.noReleases
-      case 403, 429: throw UpdateError.rateLimited
-      default: throw UpdateError.network("GitHub answered \(http.statusCode).")
-      }
-    }
-    return try ReleaseParser.parse(data)
-  }
-
   public func skip() {
     guard case .available(let r) = state else { return }
-    skippedVersion = r.versionText
-    defaults.set(r.versionText, forKey: Keys.skipped)
+    skippedVersion = r.version
+    defaults.set(r.version, forKey: Keys.skipped)
     state = .upToDate
   }
 
   // MARK: Downloading and getting ready
 
-  public func update() { task = Task { await download() } }
+  public func update() { Task { await download() } }
 
   /// Stops a download in progress and goes back to "update available".
   public func cancelDownload() {
     guard case .downloading = state else { return }
-    task?.cancel()
+    transfer?.cancel()
     if let release = downloadingRelease { state = .available(release) }
   }
 
@@ -214,65 +198,39 @@ public final class Updater: ObservableObject {
       state = .failed(blocker)
       return
     }
-    let dir = workRoot.appendingPathComponent(UpdateTrust.safeName(release.versionText), isDirectory: true)
+    let transfer = CancelFlag()
+    self.transfer = transfer
+    let (root, id, current) = (workRoot, bundleID, currentVersion)
     do {
-      try? FileManager.default.removeItem(at: dir)
-      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       state = .downloading(0)
       downloadingRelease = release
-      let dmg = try await UpdateDownload.fetch(release.dmgURL, to: dir.appendingPathComponent(UpdateTrust.safeName(release.dmgName))) {
-        [weak self] p in Task { @MainActor in self?.setProgress(p) }
+      NetworkMonitor.note("Update download", release.dmgUrl)
+      let progress = ProgressRelay { [weak self] in self?.setProgress($0) }
+      let dmg = try await background {
+        try downloadUpdate(release: release, root: root.path, cancel: transfer, listener: progress)
       }
-      try Task.checkCancellation()
+      guard !transfer.isCancelled() else { return tidy() }
       state = .preparing(release)
-
-      let expected = try await expectedChecksum(for: release)
-      let actual = try await Task.detached { try Checksum.sha256(of: dmg) }.value
-      guard actual == expected else { throw UpdateError.checksumMismatch }
-
-      let app = try await UpdateInstaller.stage(
-        dmg: dmg, workDir: dir, bundleID: bundleID, currentVersion: currentVersion,
-        requirement: hasStableSignature ? requirement : nil)
-      try? FileManager.default.removeItem(at: dmg)  // the app is out; the disk image isn't needed
-      staged = (app, release, dir)
+      if release.digest == nil, let url = release.checksumUrl { NetworkMonitor.note("Update checksum", url) }
+      let app = try await background { try prepareUpdate(release: release, dmg: dmg, bundleId: id, current: current) }
+      // Signed by the same people as this copy, if that can be told.
+      let signer = hasStableSignature ? requirement : nil
+      try await background { try CodeIdentity.verify(URL(fileURLWithPath: app), requirement: signer) }
+      staged = app
       state = .ready(release)
     } catch {
-      try? FileManager.default.removeItem(at: dir)
-      if error is CancellationError || Task.isCancelled {
-        state = .available(release)
-        return
-      }
+      tidy()
+      guard !transfer.isCancelled() else { return }  // cancelDownload() has set the state
       failedWhileUpdating = true
-      state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+      state = .failed(error.localizedDescription)
     }
   }
 
-  fileprivate func setProgress(_ p: Double) {
-    if case .downloading = state { state = .downloading(min(max(p, 0), 1)) }
-  }
+  /// Deletes whatever was downloaded: only an app that passed every check may stay.
+  private func tidy() { try? FileManager.default.removeItem(at: workRoot) }
 
-  /// The SHA-256 the download must match: GitHub's own digest, or the release's `.sha256` file.
-  private func expectedChecksum(for release: UpdateRelease) async throws -> String {
-    if let d = release.digest { return d }
-    guard let url = release.checksumURL else { throw UpdateError.checksumMissing }
-    guard UpdateTrust.isTrusted(url) else { throw UpdateError.untrustedURL(url.host ?? "unknown") }
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 20
-    NetworkMonitor.note("Update checksum", url.absoluteString)
-    request.setValue("Kitbag-Updater", forHTTPHeaderField: "User-Agent")
-    let data: Data
-    do {
-      let (body, response) = try await fetch(request)
-      if let http = response as? HTTPURLResponse {
-        guard http.statusCode == 200 else { throw UpdateError.network("GitHub answered \(http.statusCode).") }
-        if let final = http.url, !UpdateTrust.isTrusted(final) { throw UpdateError.untrustedURL(final.host ?? "unknown") }
-      }
-      data = body
-    } catch let error as UpdateError {
-      throw error
-    } catch { throw UpdateError.network(error.localizedDescription) }
-    guard let hash = Checksum.parse(String(decoding: data.prefix(4096), as: UTF8.self)) else { throw UpdateError.checksumMissing }
-    return hash
+  private func setProgress(_ p: Double) {
+    if case .downloading = state { state = .downloading(min(max(p, 0), 1)) }
   }
 
   // MARK: Installing
@@ -281,41 +239,23 @@ public final class Updater: ObservableObject {
   public func restart() {
     guard case .ready = state, let staged else { return }
     do {
-      try UpdateInstaller.launchHelper(
-        staged: staged.app, app: appURL, pid: ProcessInfo.processInfo.processIdentifier, workDir: staged.dir)
+      try backend { try installUpdate(ready: staged, app: appURL.path, pid: getpid()) }
       state = .installing
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
     } catch {
       failedWhileUpdating = true
-      state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+      state = .failed(error.localizedDescription)
     }
   }
 
   public func openReleasePage() {
     switch state {
     case .available(let r), .preparing(let r), .ready(let r):
-      if UpdateTrust.isTrusted(r.pageURL) { NSWorkspace.shared.open(r.pageURL) }
+      if isTrustedUpdateUrl(url: r.pageUrl), let url = URL(string: r.pageUrl) { NSWorkspace.shared.open(url) }
     default: break
     }
   }
 
   /// Back to a neutral state after an error.
   public func dismissError() { if case .failed = state { state = .idle } }
-
-  /// The default network call: follows redirects only to GitHub's own hosts.
-  public static func trustedFetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
-    let session = URLSession(configuration: .ephemeral, delegate: TrustedRedirects(), delegateQueue: nil)
-    defer { session.finishTasksAndInvalidate() }
-    return try await session.data(for: request)
-  }
-}
-
-/// Refuses any redirect that leaves GitHub's hosts (or drops https).
-private final class TrustedRedirects: NSObject, URLSessionTaskDelegate {
-  func urlSession(
-    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-  ) {
-    if let u = request.url, UpdateTrust.isTrusted(u) { completionHandler(request) } else { completionHandler(nil) }
-  }
 }

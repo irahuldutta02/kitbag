@@ -8,7 +8,7 @@ public struct UpdatesSection: View {
   public var body: some View {
     Section {
       LabeledContent("Version") {
-        Text(updater.currentVersion.description)
+        Text(updater.currentVersion)
           .font(.callout.monospacedDigit().weight(.medium))
           .foregroundStyle(.secondary)
       }
@@ -51,7 +51,7 @@ public struct UpdatesSection: View {
         .foregroundStyle(KitbagUI.success)
     case .available(let r):
       VStack(alignment: .leading, spacing: 8) {
-        Label("Kitbag \(r.versionText) is available", systemImage: "arrow.down.circle.fill")
+        Label("Kitbag \(r.version) is available", systemImage: "arrow.down.circle.fill")
           .font(.callout.weight(.semibold))
           .foregroundStyle(Color.accentColor)
         if let d = r.published {
@@ -89,11 +89,11 @@ public struct UpdatesSection: View {
     case .preparing(let r):
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
-        Text("Verifying Kitbag \(r.versionText)…")
+        Text("Verifying Kitbag \(r.version)…")
       }
     case .ready(let r):
       VStack(alignment: .leading, spacing: 8) {
-        Label("Kitbag \(r.versionText) is ready to install", systemImage: "checkmark.seal.fill")
+        Label("Kitbag \(r.version) is ready to install", systemImage: "checkmark.seal.fill")
           .foregroundStyle(KitbagUI.success)
         Text("Kitbag will quit and reopen in a few seconds.")
           .font(.caption)
@@ -151,7 +151,7 @@ public struct UpdateBanner: View {
     Group {
       switch updater.state {
       case .available(let r):
-        row("arrow.down.circle.fill", "Kitbag \(r.versionText) available", detail: nil) {
+        row("arrow.down.circle.fill", "Kitbag \(r.version) available", detail: nil) {
           Button(updater.installBlocker == nil ? "Update" : "Download…") {
             updater.installBlocker == nil ? updater.update() : updater.openReleasePage()
           }
@@ -172,7 +172,7 @@ public struct UpdateBanner: View {
         }
       case .ready(let r):
         row(
-          "checkmark.seal.fill", "Kitbag \(r.versionText) is ready",
+          "checkmark.seal.fill", "Kitbag \(r.version) is ready",
           detail: "Restarts in a few seconds"
         ) {
           Button("Restart") { updater.restart() }

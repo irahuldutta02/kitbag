@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import KitbagCore
 import Testing
 
 @testable import DevTools
@@ -33,33 +34,18 @@ import Testing
     #expect(ServicesModel.services.map(\.id) == ["mongo", "postgres", "valkey"])
     for s in ServicesModel.services {
       #expect(ServiceLogo.image(for: s.id, size: 20) != nil)
-      // Uninstall removes this volume by name, so it has to match the compose file.
-      #expect(s.compose.contains("- \(s.volume):/"))
-      #expect(s.compose.contains("container_name: \(s.container)"))
     }
   }
 
   @Test func valkeyRunsItsWebUIAlongside() {
     let valkey = ServicesModel.services.first { $0.id == "valkey" }!
-    #expect(valkey.allContainers == ["valkey-admin", "valkey-db"])
-    for name in valkey.allContainers { #expect(valkey.compose.contains("container_name: \(name)")) }
-    #expect(valkey.compose.contains("\"127.0.0.1:8085:8080\""))
+    #expect(valkey.recipe.companions == ["valkey-admin"])
+    #expect(valkey.recipe.compose.contains("\"127.0.0.1:8085:8080\""))
     #expect(valkey.web == "http://localhost:8085")
-  }
-
-  @Test func versionParsing() {
-    #expect(VersionsModel.sorted(["v20.9.0", "v18.20.1", "v20.11.0"]) == ["v18.20.1", "v20.9.0", "v20.11.0"])
-    #expect(VersionsModel.parseNodeDefault("v20.11.0\n") == "v20.11.0")
-    #expect(VersionsModel.parseNodeDefault("N/A\n") == nil)
-    let node = "       v18.19.0   (LTS: Hydrogen)\n       v18.20.1   (Latest LTS: Hydrogen)\n->     v20.11.0   (Latest LTS: Iron)\n"
-    #expect(VersionsModel.parseNodeAvailable(node) == ["node", "v20.11.0", "v18.20.1"])
-    let py = "Available versions:\n  2.7.18\n  3.11.8\n  3.12.1\n  3.12.2\n  3.13-dev\n  pypy3.10-7.3.15\n"
-    #expect(VersionsModel.parsePythonAvailable(py) == ["3.12.2", "3.11.8"])
-    #expect(!VersionsModel.isVersion("20; rm -rf /"))
   }
 }
 
-@Suite struct VersionErrorTests {
+@MainActor @Suite struct VersionErrorTests {
   @Test func failureReasons() {
     #expect(VersionsModel.failureReason("pyenv: definition not found: 3.99.9", k: .python, version: "3.99.9").contains("doesn't exist"))
     #expect(VersionsModel.failureReason("Version '99.1.1' not found - try `nvm ls-remote`", k: .node, version: "99.1.1").contains("doesn't exist"))
@@ -69,8 +55,8 @@ import Testing
 @MainActor @Suite struct PortManagerTests {
   @Test func parsesLsofOutput() {
     let out = "p100\ncnode\nn*:3000\nn[::1]:3000\np200\ncpostgres\nn127.0.0.1:5432\n"
-    let ports = PortManagerModel.parse(out)
-    #expect(ports.map(\.port) == [3000, 3000, 5432])
+    let ports = parsePorts(text: out)
+    #expect(ports.map(\.port) == [3000, 5432])  // IPv4 and IPv6 are one row
     #expect(ports.first?.command == "node")
     #expect(ports.last?.pid == 200)
   }
@@ -104,7 +90,7 @@ import Testing
 
 @MainActor @Suite struct ProcessLabelTests {
   @Test func nodeServerUsesProjectFolder() {
-    let l = PortManagerModel.describe(
+    let l = describeProcess(
       args: "node /Users/me/code/shop-api/node_modules/.bin/vite dev --port 3000",
       cwd: "/Users/me/code/shop-api", fallback: "node")
     #expect(l.title == "shop-api")
@@ -112,14 +98,14 @@ import Testing
   }
 
   @Test func appsUseBundleName() {
-    let l = PortManagerModel.describe(
+    let l = describeProcess(
       args: "/Applications/Docker Desktop.app/Contents/MacOS/com.docker.backend serve",
       cwd: "/", fallback: "com.docke")
     #expect(l.title == "Docker Desktop")
   }
 
   @Test func plainProgramUsesItsName() {
-    let l = PortManagerModel.describe(args: "/usr/sbin/rapportd", cwd: "/", fallback: "rapportd")
+    let l = describeProcess(args: "/usr/sbin/rapportd", cwd: "/", fallback: "rapportd")
     #expect(l.title == "rapportd")
   }
 }
@@ -145,91 +131,6 @@ import Testing
 }
 
 @MainActor @Suite struct GitHubModelTests {
-  @Test func parsesStatusJSONWithMultipleAccountsAndHosts() {
-    let json = """
-      {
-        "hosts": {
-          "github.com": [
-            {
-              "state": "success",
-              "active": false,
-              "host": "github.com",
-              "login": "work-account",
-              "tokenSource": "keyring",
-              "scopes": "repo, read:org",
-              "gitProtocol": "ssh"
-            },
-            {
-              "state": "success",
-              "active": true,
-              "host": "github.com",
-              "login": "personal",
-              "tokenSource": "keyring",
-              "scopes": "gist, repo",
-              "gitProtocol": "https"
-            }
-          ],
-          "github.company.com": [
-            {
-              "state": "error",
-              "active": true,
-              "host": "github.company.com",
-              "login": "corp-user"
-            }
-          ]
-        }
-      }
-      """
-    let parsed = GitHubModel.parseStatusJSON(json)
-    #expect(parsed != nil)
-    let sorted = GitHubModel.sortAccounts(parsed!)
-    #expect(sorted.map(\.login) == ["personal", "work-account", "corp-user"])
-    #expect(sorted[0].active)
-    #expect(sorted[0].isHealthy)
-    #expect(!sorted[1].active)
-    #expect(sorted[1].gitProtocol == "ssh")
-    #expect(!sorted[2].isHealthy)
-    #expect(!sorted[2].isDefaultHost)
-  }
-
-  @Test func parsesPlainTextStatusFallback() {
-    let text = """
-      github.com
-        ✓ Logged in to github.com account alice (keyring)
-        - Active account: true
-        - Git operations protocol: https
-        - Token: gho_****
-        - Token scopes: 'gist', 'repo'
-
-        ✓ Logged in to github.com account bob (keyring)
-        - Active account: false
-        - Git operations protocol: ssh
-      """
-    let accounts = GitHubModel.parseStatusText(text)
-    #expect(accounts.count == 2)
-    #expect(accounts[0].login == "alice")
-    #expect(accounts[0].active)
-    #expect(accounts[0].gitProtocol == "https")
-    #expect(accounts[1].login == "bob")
-    #expect(!accounts[1].active)
-    #expect(accounts[1].gitProtocol == "ssh")
-  }
-
-  @Test func parsesDeviceCodeAndVersionAndHost() {
-    let loginOut = """
-      ! First copy your one-time code: A1B2-C3D4
-      Press Enter to open https://github.com/login/device in your browser...
-      """
-    let parsed = GitHubModel.parseDeviceCode(loginOut)
-    #expect(parsed?.code == "A1B2-C3D4")
-    #expect(parsed?.url == "https://github.com/login/device")
-    #expect(GitHubModel.parseVersion("gh version 2.106.1 (2026-12-03)\n") == "2.106.1")
-    #expect(GitHubModel.isValidHost("github.com"))
-    #expect(GitHubModel.isValidHost("ghe.example.internal"))
-    #expect(!GitHubModel.isValidHost("github.com; rm -rf /"))
-    #expect(!GitHubModel.isValidHost("localhost"))
-  }
-
   @Test func quickSwitchTogglesBetweenTwoAndPrefersPreviousForThree() {
     let suite = "kitbag.test.github.quickswitch"
     let d = UserDefaults(suiteName: suite)!

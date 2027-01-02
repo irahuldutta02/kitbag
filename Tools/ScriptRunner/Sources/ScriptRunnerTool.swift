@@ -14,10 +14,13 @@ public final class ScriptRunnerTool: KitbagTool {
   public static var dataBackup: BackupSection {
     BackupSection(
       id: "scripts", title: String(localized: "Scripts"),
-      export: { _ in try ScriptLibrary.export(ScriptRunnerModel.savedFolder()) },
+      export: { _ in try backend { try exportScripts(folder: ScriptRunnerModel.savedFolder().path) } },
       restore: { data in
-        let added = try ScriptLibrary.restore(data, to: ScriptRunnerModel.savedFolder())
-        return String(localized: "added \(added).")
+        let added = try backend {
+          try restoreScripts(
+            data: data, folder: ScriptRunnerModel.savedFolder().path, fallback: ScriptRunnerModel.defaultFolder.path)
+        }
+        return String(localized: "added \(Int(added)).")
       })
   }
 
@@ -34,6 +37,17 @@ public final class ScriptRunnerTool: KitbagTool {
     model = nil
   }
 
+  public var activity: ToolActivity {
+    let n = tabs.reduce(0) { $0 + $1.runningCount }
+    return ToolActivity(isRunning: n > 0, detail: n > 1 ? String(localized: "\(n) running") : nil)
+  }
+
+  /// Ends the scripts but leaves their tabs and output open.
+  public func stopService() -> Bool {
+    tabs.forEach { $0.stopScripts() }
+    return true
+  }
+
   public func startForSettings() { model = ScriptRunnerModel() }
 
   public func makeAppTab() -> (any AppTab)? {
@@ -41,6 +55,19 @@ public final class ScriptRunnerTool: KitbagTool {
     tab.onClosed = { [weak self, weak tab] in self?.tabs.removeAll { $0 === tab } }
     tabs.append(tab)
     return tab
+  }
+
+  public var searchItems: [SearchItem] {
+    ScriptLibrary.scan(ScriptRunnerModel.savedFolder()).map { script in
+      SearchItem(
+        id: "script:\(script.id)", title: script.name, subtitle: script.subfolder, keywords: "script",
+        kind: .script, symbol: "terminal.fill",
+        run: { [weak self] in
+          ScriptRunnerModel.requested = script.id
+          NotificationCenter.default.post(name: .kitbagOpenPopup, object: "scriptrunner")
+          self?.tabs.first?.shown()
+        })
+    }
   }
 
   public func makeMenuView() -> AnyView { AnyView(EmptyView()) }

@@ -165,6 +165,13 @@ public final class ToolManager: ObservableObject {
         id: d.id, name: d.name, symbol: d.symbol, category: d.appsCategory,
         isOn: isEnabled(d.id) && isAvailable(d), error: errors[d.id],
         detail: d.rowDetail, accessory: d.rowAccessory,
+        activity: { [weak self] in self?.active[d.id]?.activity ?? .stopped },
+        start: { [weak self] in
+          if let tool = self?.active[d.id] { tool.startService() } else { self?.setEnabled(d.id, true) }
+        },
+        stop: { [weak self] in
+          if self?.active[d.id]?.stopService() != true { self?.setEnabled(d.id, false) }
+        },
         set: { [weak self] on in self?.setEnabled(d.id, on) })
     }
     for tool in active.values { tool.receiveToolSwitches(switches) }
@@ -173,6 +180,12 @@ public final class ToolManager: ObservableObject {
   private func activate(_ d: ToolDescriptor) {
     guard active[d.id] == nil else { return }
     let tool = d.make()
+    tool.receiveSearchSource { [weak self] in
+      let on = self?.enabledTools ?? []
+      return SearchSource(
+        items: on.flatMap(\.tool.searchItems),
+        menuTabs: on.map(\.descriptor).filter { $0.showsTab && $0.showsMenuTab }.map(\.id))
+    }
     Diagnostics.event("tool.start", d.id)
     do {
       try tool.start()

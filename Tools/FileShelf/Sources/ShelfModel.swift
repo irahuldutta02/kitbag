@@ -46,12 +46,6 @@ struct EstimateRow: Identifiable, Equatable {
   var failed = false
 }
 
-enum SaveDestination {
-  case original  // next to each original file
-  case folder(URL)
-  case replace  // the original goes to the Trash and the new file takes its place
-}
-
 /// How far along a conversion is.
 struct ConvertProgress: Equatable {
   var done: Int
@@ -149,7 +143,7 @@ final class ShelfModel: ObservableObject {
     stripMetadata = defaults.bool(forKey: Self.stripKey)
     compressLevel = defaults.string(forKey: Self.levelKey).flatMap(CompressLevel.init) ?? .medium
     convertQuality = defaults.object(forKey: Self.qualityKey) as? Double ?? 0.85
-    Task.detached { Self.cleanOldPastes() }
+    Task.detached { cleanOldPastes(root: PastedItems.root.path) }
     if let data = defaults.data(forKey: Self.storageKey),
       let saved = try? JSONDecoder().decode([ShelfItem].self, from: data)
     {
@@ -256,7 +250,7 @@ final class ShelfModel: ObservableObject {
     }.filter { refreshAll || sizes[$0.id] == nil }
     guard !wanted.isEmpty else { return }
     Task { [weak self] in
-      let measured = await Task.detached { wanted.map { ($0.id, Self.fileSize($0.url)) } }.value
+      let measured = await Task.detached { wanted.map { ($0.id, Int64(sizeOnDisk(path: $0.url.path))) } }.value
       guard let self else { return }
       let still = Set(self.items.map(\.id))
       for (id, size) in measured where still.contains(id) { self.sizes[id] = size }
@@ -414,15 +408,6 @@ extension ShelfModel {
     estimateRows = []
   }
 
-  nonisolated static func fileSize(_ url: URL) -> Int64 {
-    let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
-    guard values?.isDirectory == true else { return Int64(values?.fileSize ?? 0) }
-    // A folder is the sum of what is inside it.
-    let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])
-    return files?.compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } }
-      .reduce(0) { $0 + Int64($1) } ?? 0
-  }
-
   /// Which files a request applies to.
   private func jobs(for request: ConvertRequest) -> [(id: UUID, url: URL)] {
     shelfFiles.filter { f in
@@ -432,26 +417,6 @@ extension ShelfModel {
       case .compress, .cleanOnly: return Converter.sameFormat(of: f.url) != nil
       }
     }
-  }
-
-  /// The one place a file is processed, for the real run and for the size estimate.
-  nonisolated static func process(
-    _ request: ConvertRequest, _ url: URL, _ options: ConvertOptions, into dir: URL, suffix: String
-  ) throws -> [URL] {
-    switch request {
-    case .format(let f): return try Converter.convert(url, to: f, options: options, into: dir)
-    case .compress, .cleanOnly:
-      let tag = options.compress != nil ? "compressed" : "clean"
-      return [try Converter.optimize(url, options: options, suffix: suffix.isEmpty ? "" : suffix + tag, into: dir)]
-    case .mergePDF: return []
-    }
-  }
-
-  /// Runs `work` off the main thread; cancelling the caller's task cancels it too, so a long
-  /// conversion notices (`Task.isCancelled`) and stops instead of running to the end unseen.
-  nonisolated static func detached<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-    let task = Task.detached(operation: work)
-    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
   }
 
   /// Really converts each file into a scratch folder to learn the true size, then deletes it.
@@ -476,25 +441,17 @@ extension ShelfModel {
     estimateTask = Task { [weak self] in
       for item in work {
         if Task.isCancelled { return }
-        let (before, after): (Int64, Int64?) = await Self.detached {
-          let before = item.urls.map(Self.fileSize).reduce(0, +)
-          let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("kitbag-estimate-\(UUID().uuidString)", isDirectory: true)
-          try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-          defer { try? FileManager.default.removeItem(at: tmp) }
-          do {
-            let outs = request == .mergePDF
-              ? [try Converter.merge(item.urls, into: tmp).output]
-              : try Self.process(request, item.urls[0], options, into: tmp, suffix: " ")
-            return (before, outs.map(Self.fileSize).reduce(0, +))
-          } catch { return (before, nil) }
+        let cancel = CancelFlag()
+        let converter = ShelfConverter(request, options.stopped(by: cancel))
+        let size = try? await background(cancel: cancel) {
+          estimateSize(sources: item.urls.map(\.path), merge: request == .mergePDF, converter: converter)
         }
         if Task.isCancelled { return }
-        guard let self else { return }
+        guard let self, let size else { return }
         if let i = self.estimateRows.firstIndex(where: { $0.id == item.id }) {
-          self.estimateRows[i].before = before
-          self.estimateRows[i].after = after
-          self.estimateRows[i].failed = after == nil
+          self.estimateRows[i].before = Int64(size.before)
+          self.estimateRows[i].after = size.after.map(Int64.init)
+          self.estimateRows[i].failed = size.after == nil
         }
       }
       self?.estimating = false
@@ -503,7 +460,7 @@ extension ShelfModel {
 
   /// Step 2a/2b/2c: run the pending request, saving next to the originals, in a chosen folder, or
   /// over the originals (which go to the Trash).
-  func runPending(saveTo destination: SaveDestination) {
+  func runPending(saveTo destination: SavePlace) {
     guard let request = pendingConvert, converting == nil else { return }
     if (request == .compress || request == .cleanOnly) && !compressEnabled && !cleanEnabled { return }
     if case .replace = destination {
@@ -536,19 +493,12 @@ extension ShelfModel {
       MainActor.assumeIsolated {
         guard response == .OK, let url = panel.url, let self else { return }  // cancelled: nothing changes
         self.defaults.set(url.path, forKey: "fileshelf.lastSaveFolder")
-        self.runPending(saveTo: .folder(url))
+        self.runPending(saveTo: .folder(path: url.path))
       }
     }
   }
 
-  private struct JobResult {
-    var outputs: [URL] = []
-    var before: Int64 = 0
-    var after: Int64 = 0
-    var noGain = false
-  }
-
-  private func run(_ request: ConvertRequest, _ options: ConvertOptions, _ destination: SaveDestination) {
+  private func run(_ request: ConvertRequest, _ options: ConvertOptions, _ destination: SavePlace) {
     let files = shelfFiles
     let jobs = jobs(for: request)
     guard !jobs.isEmpty else {
@@ -564,128 +514,59 @@ extension ShelfModel {
     case .mergePDF: title = "PDF"
     }
     converting = ConvertProgress(done: 0, total: jobs.count, title: title)
+    // Compressing must never make a file bigger: then it is left as it is.
+    let compressing = request == .compress || request == .cleanOnly
+    let onlySmaller = compressing && options.compress != nil && !options.stripMetadata
+    let cancel = CancelFlag()
+    let converter = ShelfConverter(request, options.stopped(by: cancel))
+    let progress = ProgressRelay { [weak self] n in self?.converting?.done = Int(n) }
     convertTask = Task { [weak self] in
-      var saved: [URL] = []
-      var failed: [String] = []
-      var done: [UUID] = []
-      var before: Int64 = 0
-      var after: Int64 = 0
-      var noGain = 0
-      for (n, job) in jobs.enumerated() {
-        if Task.isCancelled { break }
-        let result = await Self.detached { () -> Result<JobResult, Error> in
-          Result { try Self.runJob(request, job.url, options, destination) }
-        }
-        switch result {
-        case .success(let r):
-          if r.noGain { noGain += 1 } else {
-            saved += r.outputs
-            done.append(job.id)
-            before += r.before
-            after += r.after
-          }
-        case .failure(let e):
-          if Task.isCancelled { break }  // stopped on purpose: not a failure of the file
-          failed.append("“\(job.url.lastPathComponent)” \(e.localizedDescription)")
-        }
-        self?.converting?.done = n + 1
+      let result = try? await background(cancel: cancel) {
+        convertFiles(
+          sources: jobs.map(\.url.path), place: destination, onlySmaller: onlySmaller, converter: converter,
+          cancel: cancel, listener: progress)
       }
-      self?.finish(
-        request: request, options: options, destination: destination, saved: saved, sources: done, failed: failed,
-        skipped: files.count - jobs.count, noGain: noGain, savedBytes: before - after,
-        cancelled: Task.isCancelled)
+      guard let self, let result else { return }
+      self.finish(
+        request: request, options: options, destination: destination,
+        saved: result.saved.map { URL(fileURLWithPath: $0) }, sources: result.done.map { jobs[Int($0)].id },
+        failed: result.failed.map { "“\($0.name)” \($0.reason)" }, skipped: files.count - jobs.count,
+        noGain: Int(result.noGain), savedBytes: result.savedBytes, cancelled: result.cancelled)
     }
-  }
-
-  /// One file, off the main thread.
-  private nonisolated static func runJob(
-    _ request: ConvertRequest, _ url: URL, _ options: ConvertOptions, _ destination: SaveDestination
-  ) throws -> JobResult {
-    let fm = FileManager.default
-    var dir: URL
-    var suffix = " "  // " compressed", " clean": the name differs from the original
-    var scratch: URL?
-    switch destination {
-    case .replace:
-      let tmp = fm.temporaryDirectory.appendingPathComponent("kitbag-\(UUID().uuidString)", isDirectory: true)
-      try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-      scratch = tmp
-      dir = tmp
-      suffix = ""
-    default:
-      dir = try outputFolder(for: url, destination)
-    }
-    defer { if let scratch { try? fm.removeItem(at: scratch) } }
-
-    var outs = try process(request, url, options, into: dir, suffix: suffix)
-    let before = fileSize(url)
-    let after = outs.map(fileSize).reduce(0, +)
-    // Compressing must never make a file bigger: leave it as it is.
-    if request == .compress || request == .cleanOnly, options.compress != nil, !options.stripMetadata,
-      after >= before
-    {
-      outs.forEach { try? fm.removeItem(at: $0) }
-      return JobResult(before: before, after: before, noGain: true)
-    }
-    if case .replace = destination {
-      outs = try outs.map { try replaceOriginal(url, with: $0) }
-    }
-    return JobResult(outputs: outs, before: before, after: after)
-  }
-
-  /// The original goes to the Trash (so it can be put back) and the new file takes its path.
-  private nonisolated static func replaceOriginal(_ original: URL, with new: URL) throws -> URL {
-    let fm = FileManager.default
-    var trashed: NSURL?
-    try fm.trashItem(at: original, resultingItemURL: &trashed)
-    do {
-      try fm.moveItem(at: new, to: original)
-    } catch {
-      if let t = trashed as URL? { try? fm.moveItem(at: t, to: original) }  // put the original back
-      throw error
-    }
-    return original
   }
 
   /// Joins the images and PDFs on the shelf, in shelf order, into one PDF.
-  private func mergeToPDF(destination: SaveDestination) {
+  private func mergeToPDF(destination: SavePlace) {
     let files = jobs(for: .mergePDF)
     guard files.count >= 2 else { return }
     message = nil
     converting = ConvertProgress(done: 0, total: 1, title: "PDF")
+    let cancel = CancelFlag()
+    let converter = ShelfConverter(.mergePDF, ConvertOptions().stopped(by: cancel))
     convertTask = Task { [weak self] in
-      let result = await Self.detached { () -> Result<(URL, [String]), Error> in
-        Result {
-          let m = try Converter.merge(
-            files.map(\.url), into: try Self.outputFolder(for: files[0].url, destination))
-          return (m.output, m.skipped)
+      do {
+        let merged = try await background(cancel: cancel) {
+          try mergeFiles(sources: files.map(\.url.path), place: destination, converter: converter, cancel: cancel)
         }
-      }
-      guard let self else { return }
-      if Task.isCancelled {
-        // Nothing is revealed and no shelf item is removed for a merge that was cancelled.
-        if case .success(let (out, _)) = result { try? FileManager.default.removeItem(at: out) }
-        self.finish(
-          request: .mergePDF, options: ConvertOptions(), destination: destination, saved: [], sources: [],
-          failed: [], skipped: 0, noGain: 0, savedBytes: 0, cancelled: true)
-        return
-      }
-      switch result {
-      case .success(let (out, skipped)):
-        self.finish(
-          request: .mergePDF, options: ConvertOptions(), destination: destination, saved: [out],
+        let skipped = merged.skipped
+        self?.finish(
+          request: .mergePDF, options: ConvertOptions(), destination: destination,
+          saved: [URL(fileURLWithPath: merged.path)],
           sources: files.filter { !skipped.contains($0.url.lastPathComponent) }.map(\.id),
           failed: skipped.map { "“\($0)” " + String(localized: "can't be read") }, skipped: 0,
           noGain: 0, savedBytes: 0, cancelled: false)
-      case .failure(let e):
-        self.converting = nil
-        self.message = String(localized: "Couldn't merge: the files \(e.localizedDescription).")
+      } catch {
+        self?.converting = nil
+        // Nothing is revealed and no shelf item is removed for a merge that was cancelled.
+        self?.message = cancel.isCancelled()
+          ? String(localized: "Cancelled.")
+          : String(localized: "Couldn't merge: the files \(error.localizedDescription).")
       }
     }
   }
 
   private func finish(
-    request: ConvertRequest, options: ConvertOptions, destination: SaveDestination, saved: [URL], sources: [UUID],
+    request: ConvertRequest, options: ConvertOptions, destination: SavePlace, saved: [URL], sources: [UUID],
     failed: [String], skipped: Int, noGain: Int, savedBytes: Int64, cancelled: Bool
   ) {
     converting = nil
@@ -735,22 +616,6 @@ extension ShelfModel {
     lines.append(contentsOf: failed.map { String(localized: "Couldn't convert \($0).") })
     message = lines.isEmpty ? nil : lines.joined(separator: "\n")
   }
-
-  /// The folder a converted file is written to.
-  nonisolated static func outputFolder(for source: URL, _ destination: SaveDestination) throws -> URL {
-    let fm = FileManager.default
-    switch destination {
-    case .original, .replace:
-      let parent = source.deletingLastPathComponent()
-      guard fm.isWritableFile(atPath: parent.path) else {
-        throw ConvertError.writeFailed(String(localized: "its folder is read-only"))
-      }
-      return parent
-    case .folder(let url):
-      try fm.createDirectory(at: url, withIntermediateDirectories: true)
-      return url
-    }
-  }
 }
 
 // MARK: Pasting text, links and images
@@ -772,9 +637,7 @@ extension ShelfModel {
       return
     }
     if let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-      if let link = Self.webLink(text), let file = Self.writeLink(link) { add([file]) }
-      else if let file = Self.writeText(text) { add([file]) }
-      else { message = String(localized: "Couldn't save the pasted text.") }
+      if let file = Self.writeText(text) { add([file]) } else { message = String(localized: "Couldn't save the pasted text.") }
       return
     }
     if let url = (pb.readObjects(forClasses: [NSURL.self]) as? [URL])?.first, let file = Self.writeLink(url) {
@@ -784,25 +647,6 @@ extension ShelfModel {
     message = String(localized: "Nothing to paste. Copy a file, image, link or text first.")
   }
 
-  /// Pasted items are written here, each in its own folder so names stay clean.
-  nonisolated static var pastedRoot: URL { PastedItems.root }
-
-  private nonisolated static func newFile(_ name: String) -> URL? {
-    let dir = pastedRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else {
-      return nil
-    }
-    return dir.appendingPathComponent(name)
-  }
-
-  /// A short, file-name-safe label from text.
-  private nonisolated static func label(_ text: String, max: Int = 32) -> String {
-    let bad = CharacterSet(charactersIn: "/:\\\n\r\t")
-    let cleaned = text.components(separatedBy: bad).joined(separator: " ")
-      .trimmingCharacters(in: .whitespaces)
-    return String(cleaned.prefix(max)).trimmingCharacters(in: .whitespaces)
-  }
-
   private static func pastedImage(_ pb: NSPasteboard) -> URL? {
     var png = pb.data(forType: .png)
     if png == nil, let image = NSImage(pasteboard: pb), let tiff = image.tiffRepresentation,
@@ -810,48 +654,22 @@ extension ShelfModel {
     {
       png = rep.representation(using: .png, properties: [:])
     }
-    guard let png, let file = newFile(String(localized: "Pasted image") + ".png") else { return nil }
-    return (try? png.write(to: file)) != nil ? file : nil
-  }
-
-  /// The text as a web link, only if the whole text is one.
-  private nonisolated static func webLink(_ text: String) -> URL? {
-    guard !text.contains(where: \.isWhitespace), let url = URL(string: text),
-      let scheme = url.scheme?.lowercased(), ["http", "https", "ftp", "mailto"].contains(scheme)
-    else { return nil }
-    return url
+    guard let png else { return nil }
+    return pasted { try keepPastedImage(root: $0, png: png) }
   }
 
   /// A `.webloc` file, which opens the link when double-clicked.
   nonisolated static func writeLink(_ url: URL) -> URL? {
-    let host = url.host ?? url.absoluteString
-    guard let file = newFile(label(String(localized: "Link") + " – " + host) + ".webloc") else { return nil }
-    let plist: [String: Any] = ["URL": url.absoluteString]
-    guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
-      (try? data.write(to: file)) != nil
-    else { return nil }
-    return file
+    pasted { try keepPastedLink(root: $0, link: url.absoluteString) }
   }
 
+  /// A text file, or a link file when the whole text is a web link.
   nonisolated static func writeText(_ text: String) -> URL? {
-    let name = label(text).isEmpty ? String(localized: "Pasted text") : label(text)
-    guard let file = newFile(name + ".txt"), (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil
-    else { return nil }
-    return file
+    pasted { try keepPastedText(root: $0, text: text) }
   }
 
-  /// Pasted items older than a week are deleted.
-  nonisolated static func cleanOldPastes() {
-    let fm = FileManager.default
-    guard let dirs = try? fm.contentsOfDirectory(at: pastedRoot, includingPropertiesForKeys: [.contentModificationDateKey])
-    else { return }
-    let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
-    for d in dirs {
-      if let date = (try? d.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-        date < cutoff
-      {
-        try? fm.removeItem(at: d)
-      }
-    }
+  /// Pasted items are files in Kitbag's caches, each in a folder of its own.
+  private nonisolated static func pasted(_ write: (String) throws -> String) -> URL? {
+    (try? write(PastedItems.root.path)).map { URL(fileURLWithPath: $0) }
   }
 }

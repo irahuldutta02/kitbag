@@ -1,7 +1,4 @@
-import CommonCrypto
-import CryptoKit
 import Foundation
-import Security
 
 /// What can go wrong reading or writing a backup file.
 public enum BackupError: LocalizedError {
@@ -29,107 +26,53 @@ public enum BackupError: LocalizedError {
   }
 }
 
-/// The `.kbak` file: a small header followed by the whole backup, compressed and sealed with
-/// AES-256-GCM. The header is authenticated too, so it can't be altered without being noticed.
-///
-///     "KBAK" | version (1) | mode (1) | [password mode: iterations (4, big endian) | salt (16)] | sealed box
-///
-/// Two modes, both encrypted:
-/// - password: the key comes from the password with PBKDF2-HMAC-SHA256 (600,000 rounds, random salt).
-///   Works on any Mac, and nobody can open it without the password, including us.
-/// - this Mac: a random key kept in this Mac's encrypted secrets file. Needs no password, but the file opens only here.
+/// The `.kbak` file, encrypted and compressed by Rust/core/src/sealed.rs: with a password (opens on
+/// any Mac) or with a key kept on this Mac (opens only here).
 public enum BackupFormat {
-  public enum Mode: UInt8 { case device = 0, password = 1 }
-
-  static let magic = Array("KBAK".utf8)
-  static let version: UInt8 = 1
-  static let iterations: UInt32 = 600_000
-  static let saltLength = 16
-
-  public static func mode(of file: Data) -> Mode? {
-    let b = [UInt8](file.prefix(6))
-    guard b.count == 6, Array(b[0..<4]) == magic else { return nil }
-    return Mode(rawValue: b[5])
-  }
+  public static func mode(of file: Data) -> BackupMode? { backupMode(file: file) }
 
   public static func seal(_ plain: Data, password: String?, interactive: Bool = true) throws -> Data {
-    var header = magic + [version]
-    let key: SymmetricKey
-    if let password {
-      guard password.count >= 8 else { throw BackupError.weakPassword }
-      var salt = [UInt8](repeating: 0, count: saltLength)
-      guard SecRandomCopyBytes(kSecRandomDefault, saltLength, &salt) == errSecSuccess else {
-        throw BackupError.failed("No random numbers available.")
-      }
-      header += [Mode.password.rawValue]
-      header += withUnsafeBytes(of: iterations.bigEndian) { Array($0) }
-      header += salt
-      key = try derive(password, salt: salt, iterations: iterations)
-    } else {
-      header += [Mode.device.rawValue]
-      guard let k = try DeviceKey.get(create: true, interactive: interactive) else {
-        throw BackupError.keychainLocked
-      }
-      key = k
-    }
-    let compressed = try (plain as NSData).compressed(using: .lzfse) as Data
-    let box = try AES.GCM.seal(compressed, using: key, authenticating: Data(header))
-    return Data(header) + box.combined!
+    let key = password == nil ? try DeviceKey.get(create: true, interactive: interactive) : nil
+    if password == nil, key == nil { throw BackupError.keychainLocked }
+    return try mapped { try sealBackup(plain: plain, password: password, deviceKey: key) }
   }
 
   public static func open(_ file: Data, password: String?) throws -> Data {
-    let bytes = [UInt8](file)
-    guard bytes.count > 6, Array(bytes[0..<4]) == magic, let mode = Mode(rawValue: bytes[5]) else {
-      throw BackupError.notABackup
-    }
-    guard bytes[4] <= version else { throw BackupError.newerVersion }
-    let headerLength = mode == .password ? 6 + 4 + saltLength : 6
-    guard bytes.count > headerLength else { throw BackupError.notABackup }
-    let header = Data(bytes[0..<headerLength])
-    let key: SymmetricKey
-    switch mode {
-    case .password:
-      guard let password else { throw BackupError.needsPassword }
-      let rounds = bytes[6..<10].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-      guard (100_000...10_000_000).contains(rounds) else { throw BackupError.notABackup }
-      key = try derive(password, salt: Array(bytes[10..<26]), iterations: rounds)
-    case .device:
-      guard let k = try DeviceKey.get(create: false) else { throw BackupError.deviceKeyMissing }
-      key = k
-    }
-    do {
-      let box = try AES.GCM.SealedBox(combined: Data(bytes[headerLength...]))
-      let compressed = try AES.GCM.open(box, using: key, authenticating: header)
-      return try (compressed as NSData).decompressed(using: .lzfse) as Data
-    } catch {
-      throw mode == .password ? BackupError.wrongPassword : BackupError.deviceKeyMissing
+    let isDevice = mode(of: file) == .device
+    let key = isDevice ? try DeviceKey.get(create: false) : nil
+    if isDevice, key == nil { throw BackupError.deviceKeyMissing }
+    return try mapped(locked: isDevice ? .deviceKeyMissing : .wrongPassword) {
+      try openBackup(file: file, password: password, deviceKey: key)
     }
   }
 
-  private static func derive(_ password: String, salt: [UInt8], iterations: UInt32) throws -> SymmetricKey {
-    var out = [UInt8](repeating: 0, count: 32)
-    let pw = Array(password.utf8)
-    let status = CCKeyDerivationPBKDF(
-      CCPBKDFAlgorithm(kCCPBKDF2), pw.map { Int8(bitPattern: $0) }, pw.count, salt, salt.count,
-      CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), iterations, &out, out.count)
-    guard status == kCCSuccess else { throw BackupError.failed("Couldn't prepare the password.") }
-    return SymmetricKey(data: out)
+  private static func mapped(locked: BackupError = .wrongPassword, _ work: () throws -> Data) throws -> Data {
+    do { return try work() } catch let e as SealError {
+      switch e {
+      case .NotRecognized: throw BackupError.notABackup
+      case .Newer: throw BackupError.newerVersion
+      case .NeedsPassword: throw BackupError.needsPassword
+      case .WeakPassword: throw BackupError.weakPassword
+      case .Locked: throw locked
+      case .Failed(let message): throw BackupError.failed(message)
+      }
+    }
   }
 }
 
 /// The random key behind backups made without a password. It never leaves this Mac's encrypted secrets file.
 enum DeviceKey {
-  static func get(create: Bool, interactive: Bool = true) throws -> SymmetricKey? {
+  static func get(create: Bool, interactive: Bool = true) throws -> Data? {
     let keychain = KitbagKeychain.shared
     do {
       if let data = try keychain.get(.backupDeviceKey, interactive: interactive), data.count == 32 {
-        return SymmetricKey(data: data)
+        return data
       }
       guard create else { return nil }
       // Reaching here means the key is missing (a denied or failed read throws above) or is
       // damaged and wrong-sized, so it is safe to replace.
-      let key = SymmetricKey(size: .bits256)
-      try keychain.set(.backupDeviceKey, key.withUnsafeBytes { Data($0) }, interactive: interactive)
+      let key = try newKey()
+      try keychain.set(.backupDeviceKey, key, interactive: interactive)
       return key
     } catch is KitbagKeychain.Locked {
       throw BackupError.keychainLocked

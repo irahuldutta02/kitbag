@@ -1,7 +1,8 @@
 import Foundation
+import KitbagCore
 
 /// One account. The title is the name you gave it (often the login), the issuer is the service.
-struct AuthEntry: Codable, Identifiable, Equatable {
+struct AuthEntry: Identifiable, Equatable {
   var id = UUID()
   var title = ""
   var issuer = ""
@@ -15,10 +16,6 @@ struct AuthEntry: Codable, Identifiable, Equatable {
   var created = Date()
   /// How many times the code was copied; the most used accounts are listed first.
   var copies = 0
-
-  enum CodingKeys: String, CodingKey {
-    case id, title, issuer, secret, digits, period, algorithm, kind = "type", pinned, created, copies
-  }
 
   var secretData: Data? { Base32.decode(secret) }
   var isValid: Bool { secretData != nil && !title.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -40,38 +37,13 @@ struct AuthEntry: Codable, Identifiable, Equatable {
 
   /// The standard link other authenticator apps understand.
   var uri: String {
-    var allowed = CharacterSet.urlPathAllowed
-    allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=")
-    func esc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s }
-    let label = issuer.isEmpty ? esc(title) : esc(issuer) + ":" + esc(title)
-    var q = "secret=\(secret)"
-    if !issuer.isEmpty { q += "&issuer=\(esc(issuer))" }
-    if kind == .totp {
-      q += "&algorithm=\(algorithm.rawValue)&digits=\(digits)&period=\(period)"
-    }
-    return "otpauth://\(kind == .steam ? "steam" : "totp")/\(label)?\(q)"
+    accountLink(
+      a: AccountLink(
+        title: title, issuer: issuer, secret: secret, steam: kind == .steam, algorithm: algorithm.rawValue,
+        digits: Int64(digits), period: Int64(period)))
   }
 
   func sameAccount(as other: AuthEntry) -> Bool {
     Base32.normalize(secret) == Base32.normalize(other.secret)
-  }
-}
-
-extension AuthEntry {
-  /// Tolerant of missing fields, so older vaults and other tools' files still load.
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    self.init()
-    id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
-    title = try c.decode(String.self, forKey: .title)
-    issuer = (try? c.decode(String.self, forKey: .issuer)) ?? ""
-    secret = Base32.normalize(try c.decode(String.self, forKey: .secret))
-    digits = (try? c.decode(Int.self, forKey: .digits)) ?? 6
-    period = (try? c.decode(Int.self, forKey: .period)) ?? 30
-    algorithm = (try? c.decode(OTPAlgorithm.self, forKey: .algorithm)) ?? .sha1
-    kind = (try? c.decode(OTPKind.self, forKey: .kind)) ?? .totp
-    pinned = (try? c.decode(Bool.self, forKey: .pinned)) ?? false
-    created = (try? c.decode(Date.self, forKey: .created)) ?? Date()
-    copies = (try? c.decode(Int.self, forKey: .copies)) ?? 0
   }
 }

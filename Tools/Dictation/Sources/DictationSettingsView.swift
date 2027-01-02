@@ -23,10 +23,7 @@ private enum SettingsTab: String, CaseIterable {
   @Published var trial = ""
   @Published var globeKeyIsFree = true
   @Published var advancedCleanup = false
-  @Published var recording = false
-  @Published var recordingLock = false
   @Published var editingShortcut: UUID?
-  var keyMonitor: Any?
 }
 
 /// The Dictation page of the Kitbag window: what needs doing first, then one topic per tab.
@@ -72,12 +69,10 @@ struct DictationSettingsView: View {
       }
       .onDisappear {
         permissions.stopWatching()
-        if page.recording || page.recordingLock { stopRecording() }
       }
       // Coming back from System Settings, where most of the setup happens.
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
       .onChange(of: permissions.state(.accessibility)) { _, _ in model.refreshStatus() }
-      .onChange(of: page.tab) { _, _ in if page.recording || page.recordingLock { stopRecording() } }
       .task(id: "\(ObjectIdentifier(model))\(settings.language)") { await assets.refresh(language: settings.language) }
     }
     if let error = local.error {
@@ -250,14 +245,20 @@ struct DictationSettingsView: View {
 
   @ViewBuilder private var shortcutSections: some View {
     Section {
-      shortcutRow(
-        settings.shortcut.isFn ? "Hold to talk" : "Press to talk", keys: settings.shortcut.display,
-        recording: page.recording, reset: settings.shortcut.isFn ? nil : { settings.shortcut = .fn }
-      ) { startRecording() }
-      shortcutRow(
-        "Hands-free", keys: settings.lockShortcut?.display ?? String(localized: "🌐 fn twice"),
-        recording: page.recordingLock, reset: settings.lockShortcut == nil ? nil : { settings.lockShortcut = nil }
-      ) { startRecording(lock: true) }
+      ShortcutRecorderRow(
+        settings.shortcut.isFn ? "Hold to talk" : "Press to talk", current: settings.shortcut, defaultShortcut: .fn,
+        allowsOff: false, onPause: { model.pauseHotKey($0) }
+      ) {
+        settings.shortcut = $0 ?? .fn
+        return true
+      }
+      ShortcutRecorderRow(
+        "Hands-free", current: settings.lockShortcut, defaultShortcut: nil, keysWhenUnset: ["🌐 fn", "🌐 fn"],
+        onPause: { model.pauseHotKey($0) }
+      ) {
+        settings.lockShortcut = $0
+        return true
+      }
     } header: {
       Text("Dictation")
     }
@@ -269,56 +270,11 @@ struct DictationSettingsView: View {
     }
   }
 
-  private func shortcutRow(
-    _ title: LocalizedStringKey, keys: String, recording: Bool, reset: (() -> Void)?, change: @escaping () -> Void
-  ) -> some View {
-    HStack(spacing: 10) {
-      Text(title)
-      Spacer()
-      keycap(recording ? String(localized: "⌘, ⌥ or ⌃ and a key…") : keys, highlighted: recording)
-      if recording {
-        Button("Cancel") { stopRecording() }.controlSize(.small)
-      } else {
-        if let reset { Button("Reset", action: reset).controlSize(.small) }
-        Button("Change", action: change).controlSize(.small)
-      }
-    }
-  }
-
   /// A choice of keys that leaves out the ones the other action uses.
   private func holdPicker(_ title: LocalizedStringKey, _ keys: Binding<HoldKeys>, other: HoldKeys) -> some View {
-    Picker(title, selection: keys) {
-      ForEach(HoldKeys.allCases.filter { $0 == .off || $0 != other }) { Text($0.display).tag($0) }
-    }
-  }
-
-  private func startRecording(lock: Bool = false) {
-    if page.recording || page.recordingLock { stopRecording() }
-    if lock { page.recordingLock = true } else { page.recording = true }
-    model.pauseHotKey(true)
-    page.keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-      if e.keyCode == 53 {  // esc
-        stopRecording()
-        return nil
-      }
-      let mods = Shortcut.carbonModifiers(e.modifierFlags)
-      guard KeyShortcut.isUsableGlobally(mods) else {
-        NSSound.beep()
-        return nil
-      }  // needs at least one modifier key
-      let chosen = Shortcut(keyCode: UInt32(e.keyCode), modifiers: mods, label: Shortcut.label(for: e))
-      if lock { settings.lockShortcut = chosen } else { settings.shortcut = chosen }
-      stopRecording()
-      return nil
-    }
-  }
-
-  private func stopRecording() {
-    if let m = page.keyMonitor { NSEvent.removeMonitor(m) }
-    page.keyMonitor = nil
-    page.recording = false
-    page.recordingLock = false
-    model.pauseHotKey(false)
+    ShortcutChoiceRow(
+      title, selection: keys, options: HoldKeys.allCases.filter { $0 == .off || $0 != other }, off: .off
+    ) { $0.keys }
   }
 
   // MARK: Voice
@@ -569,7 +525,7 @@ struct DictationSettingsView: View {
 
   @ViewBuilder private func modelPickers(_ model: Binding<String>, _ effort: Binding<String>) -> some View {
     let models = claude.models
-    let current = ClaudeModel.find(model.wrappedValue, in: models)
+    let current = findClaudeModel(models: models, id: model.wrappedValue)
     Picker("Model", selection: Binding(get: { current?.id ?? model.wrappedValue }, set: { model.wrappedValue = $0 })) {
       if current == nil { Text(verbatim: model.wrappedValue).tag(model.wrappedValue) }  // no longer offered
       ForEach(models) { Text(verbatim: $0.name).tag($0.id) }
@@ -579,7 +535,7 @@ struct DictationSettingsView: View {
       Picker(
         "Effort",
         selection: Binding(
-          get: { ClaudeModel.effort(effort.wrappedValue, for: model.wrappedValue, in: models) },
+          get: { claudeEffort(models: models, id: model.wrappedValue, saved: effort.wrappedValue) },
           set: { effort.wrappedValue = $0 })
       ) {
         ForEach(levels) { Text(LocalizedStringKey($0.name)).tag($0.id) }
@@ -801,18 +757,6 @@ struct DictationSettingsView: View {
     .buttonStyle(.plain)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-  }
-
-  private func keycap(_ text: String, highlighted: Bool) -> some View {
-    Text(text)
-      .font(.system(size: 13, weight: .semibold, design: .rounded))
-      .foregroundStyle(highlighted ? Color.accentColor : .primary)
-      .padding(.horizontal, 10).padding(.vertical, 5)
-      .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(highlighted ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.14), lineWidth: 0.75))
-      .fixedSize()
   }
 
   private func editor(_ text: Binding<String>, size: CGFloat, height: CGFloat, monospaced: Bool = false) -> some View {

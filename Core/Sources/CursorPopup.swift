@@ -11,11 +11,14 @@ public final class CursorPanel: NSPanel {
   /// control, so a real text field inside the pop-up works (paste, caret, selection, IME).
   public var onKeyHandled: ((NSEvent) -> Bool)?
 
-  public init<Content: View>(size: NSSize, content: Content) {
+  /// Sees modifier keys going down and up.
+  public var onModifiers: ((NSEvent.ModifierFlags) -> Void)?
+
+  public init<Content: View>(size: NSSize, radius: CGFloat = 14, content: Content) {
     super.init(
       contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
-    contentView = Self.backdrop(size: size, content: content)
+    contentView = Self.backdrop(size: size, radius: radius, content: content)
     isFloatingPanel = true
     level = .popUpMenu
     hidesOnDeactivate = false
@@ -29,13 +32,13 @@ public final class CursorPanel: NSPanel {
 
   /// The rounded, blurred background of Kitbag's pop-ups with something on it. As a window's content
   /// view it also shapes the window and its shadow.
-  public static func backdrop<Content: View>(size: NSSize, content: Content) -> NSView {
+  public static func backdrop<Content: View>(size: NSSize, radius: CGFloat = 14, content: Content) -> NSView {
     let blur = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
     blur.material = .popover
     blur.blendingMode = .behindWindow
     blur.state = .active
     // A mask, not a layer's corner radius: only this shapes the window itself, and so its shadow.
-    blur.maskImage = roundedMask(radius: 14)
+    blur.maskImage = roundedMask(radius: radius)
     let host = NSHostingView(rootView: content)
     host.frame = blur.bounds
     host.autoresizingMask = [.width, .height]
@@ -59,6 +62,7 @@ public final class CursorPanel: NSPanel {
   public override var canBecomeKey: Bool { true }
   public override var canBecomeMain: Bool { false }
   public override func sendEvent(_ event: NSEvent) {
+    if event.type == .flagsChanged { onModifiers?(event.modifierFlags) }
     guard event.type == .keyDown else { return super.sendEvent(event) }
     if let handled = onKeyHandled {
       if !handled(event) { super.sendEvent(event) }
@@ -75,6 +79,7 @@ public final class CursorPanel: NSPanel {
       for sub in v.subviews { if let f = find(sub) { return f } }
       return nil
     }
+    contentView?.layoutSubtreeIfNeeded()  // the first time, SwiftUI hasn't made the field yet
     if let f = find(contentView) {
       makeFirstResponder(f)
       f.currentEditor()?.selectAll(nil)

@@ -24,16 +24,21 @@ public enum CodeIdentity {
     return r.contains("certificate leaf") || r.contains("anchor apple") || r.contains("certificate root")
   }
 
+  private static func failure(_ why: String) -> BackendFailure {
+    BackendFailure(
+      message: "The download's signature doesn't match this copy of Kitbag, so it was not installed. \(why)")
+  }
+
   /// Throws if the app's signature is broken, or (when `requirement` is given) is by someone else.
   public static func verify(_ app: URL, requirement: String?) throws {
     var code: SecStaticCode?
     guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else {
-      throw UpdateError.badSignature("The app couldn't be read.")
+      throw failure("The app couldn't be read.")
     }
     var req: SecRequirement?
     if let requirement {
       guard SecRequirementCreateWithString(requirement as CFString, [], &req) == errSecSuccess else {
-        throw UpdateError.badSignature("This copy of Kitbag's identity couldn't be read.")
+        throw failure("This copy of Kitbag's identity couldn't be read.")
       }
     }
     var error: Unmanaged<CFError>?
@@ -41,7 +46,7 @@ public enum CodeIdentity {
     let status = SecStaticCodeCheckValidityWithErrors(code, flags, req, &error)
     guard status == errSecSuccess else {
       let why = (error?.takeRetainedValue()).map { CFErrorCopyDescription($0) as String } ?? "error \(status)"
-      throw UpdateError.badSignature(why)
+      throw failure(why)
     }
   }
 }

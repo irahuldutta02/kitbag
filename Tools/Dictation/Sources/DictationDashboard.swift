@@ -146,7 +146,7 @@ struct DashboardView: View {
     stats.sessions(since: Calendar.current.startOfDay(for: Date()))
   }
   private var todaySeconds: Double { today.reduce(0) { $0 + $1.speakSeconds } }
-  private var todayWords: Int { today.reduce(0) { $0 + $1.finalWords } }
+  private var todayWords: Int64 { today.reduce(0) { $0 + $1.finalWords } }
 
   private func card(_ title: String, _ value: String, _ sub: String, _ icon: String, _ tint: Color)
     -> some View
@@ -358,7 +358,7 @@ struct DashboardView: View {
     return "\(s / 3600)h \((s % 3600) / 60)m"
   }
 
-  static func compact(_ n: Int) -> String {
+  static func compact(_ n: Int64) -> String {
     n >= 1_000_000
       ? String(format: "%.2fM", Double(n) / 1e6)
       : n >= 10_000 ? String(format: "%.1fk", Double(n) / 1e3) : n.formatted()

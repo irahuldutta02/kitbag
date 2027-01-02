@@ -26,8 +26,16 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Kitbag asks the Finder and System Events to do what you pick, such as switching dark mode, emptying the Trash or removing an app.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Kitbag uses the camera to read an authenticator QR code you hold up to it, and to show the Mirror window. Nothing is recorded or saved.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Search finds the files on your desktop by name.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Search finds the files in Documents by name.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Search finds the files in Downloads by name.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

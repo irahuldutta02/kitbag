@@ -1,4 +1,5 @@
 import Foundation
+import KitbagCore
 
 struct TypingResult: Equatable {
   let wpm: Int
@@ -38,7 +39,7 @@ final class TypingModel: ObservableObject {
   }
 
   /// Far more words than anyone types in a minute.
-  private static func freshTest() -> TypingTest { TypingTest(words: WordList.random(300)) }
+  private static func freshTest() -> TypingTest { TypingTest(words: typingWords(count: 300)) }
 
   var started: Bool { startDate != nil }
   var secondsLeft: Int { max(0, duration - Int(elapsed)) }

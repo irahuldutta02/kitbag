@@ -1,4 +1,5 @@
 import Foundation
+import KitbagCore
 
 /// A saved prompt, picked by typing "/" in Help Me Write.
 struct PromptShortcut: Codable, Identifiable, Equatable {
@@ -34,38 +35,16 @@ struct PromptShortcut: Codable, Identifiable, Equatable {
 
   // MARK: Typing "/"
 
-  /// The slash being typed at the end of the text: where it starts, and what follows it. A slash
-  /// inside a word ("and/or", a web address) doesn't count.
-  static func slash(in text: String) -> (start: String.Index, query: String)? {
-    guard let start = text.lastIndex(of: "/") else { return nil }
-    if start > text.startIndex, !text[text.index(before: start)].isWhitespace { return nil }
-    let query = text[text.index(after: start)...]
-    if query.first?.isWhitespace == true || query.contains(where: \.isNewline) { return nil }
-    return (start, String(query))
-  }
+  /// The slash being typed at the end of the text: what comes before it, and what follows it.
+  static func slash(in text: String) -> TypedSlash? { findSlash(text: text) }
 
   /// Shortcuts whose name has the text in it; those starting with it come first.
   static func matches(_ query: String, in all: [PromptShortcut]) -> [PromptShortcut] {
-    let query = query.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else { return all }
-    func at(_ s: PromptShortcut) -> Bool? {
-      s.title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]).map {
-        $0.lowerBound == s.title.startIndex
-      }
-    }
-    return all.filter { at($0) == true } + all.filter { at($0) == false }
+    matchShortcuts(titles: all.map(\.title), query: query).map { all[Int($0)] }
   }
 
   /// "/fix typo some text" typed in full, without picking from the list.
   static func parse(_ text: String, in all: [PromptShortcut]) -> (shortcut: PromptShortcut, text: String)? {
-    guard text.hasPrefix("/") else { return nil }
-    let body = text.dropFirst()
-    for shortcut in all.sorted(by: { $0.title.count > $1.title.count }) {
-      guard let found = body.range(of: shortcut.title, options: [.caseInsensitive, .anchored]) else { continue }
-      let rest = body[found.upperBound...]
-      guard rest.first?.isWhitespace ?? true else { continue }
-      return (shortcut, rest.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-    return nil
+    readShortcut(titles: all.map(\.title), text: text).map { (all[Int($0.index)], $0.text) }
   }
 }

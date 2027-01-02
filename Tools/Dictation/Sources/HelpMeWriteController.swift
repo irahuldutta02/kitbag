@@ -59,7 +59,7 @@ final class HelpMeWriteController {
   private var copying: Task<Void, Never>?
   private var writing: Task<Void, Never>?
   /// The last request sent, for "Try again".
-  private var lastRequest: HelpMeWriteWriter.Request?
+  private var lastRequest: WritingRequest?
   /// What was in the text box for it, to put back if writing is stopped or fails.
   private var sent: (shortcut: PromptShortcut?, text: String) = (nil, "")
   /// Claude Code, started as soon as the window opens so the answer comes sooner.
@@ -130,7 +130,7 @@ final class HelpMeWriteController {
     reset()
     context = ContextReader.readText()
     startScreenshot()
-    if settings.writeProvider == "claude", let setup = claudeSetup { starter.prepare(setup) }
+    if settings.writeProvider == "claude", let setup = claudeSetup { starter.prepare(launch: setup) }
     state.selection = context.selection
     state.screenBlocked = settings.writeSeesScreen && !context.isSecure && !CGPreflightScreenCaptureAccess()
     state.seesScreen = shot != nil
@@ -265,7 +265,7 @@ final class HelpMeWriteController {
   /// Picks a prompt shortcut. With something to use it on, it runs at once; otherwise it waits for text.
   func choose(_ shortcut: PromptShortcut) {
     guard state.phase == .typing || state.phase == .result else { return }
-    if let slash = PromptShortcut.slash(in: state.input) { state.input = String(state.input[..<slash.start]) }
+    if let slash = PromptShortcut.slash(in: state.input) { state.input = slash.before }
     state.shortcut = shortcut
     if state.input.allSatisfy(\.isWhitespace) && state.selection.isEmpty && state.draft.isEmpty {
       state.input = ""
@@ -278,8 +278,8 @@ final class HelpMeWriteController {
   private func send(_ text: String, spoken: Bool) {
     self.spoken = spoken
     sent = (state.shortcut, text)
-    let request = HelpMeWriteWriter.Request(
-      instruction: state.shortcut?.prompt ?? text, typed: state.shortcut == nil ? "" : text, context: context, draft: state.draft.isEmpty ? nil : state.draft,
+    let request = WritingRequest(
+      instruction: state.shortcut?.prompt ?? text, typed: state.shortcut == nil ? "" : text, context: context, draft: state.draft,
       preferences: settings.writePreferences)
     write(request)
   }
@@ -290,7 +290,7 @@ final class HelpMeWriteController {
     write(lastRequest)
   }
 
-  private func write(_ request: HelpMeWriteWriter.Request) {
+  private func write(_ request: WritingRequest) {
     writing?.cancel()
     lastRequest = request
     previousDraft = state.draft
@@ -303,9 +303,9 @@ final class HelpMeWriteController {
       var request = request
       do {
         // The picture was started when the window opened; it may have been switched off since.
-        request.context.screenshot = state.seesScreen ? await shot?.value : nil
+        request.screenshot = state.seesScreen ? await shot?.value : nil
         try Task.checkCancellation()
-        if state.selection.isEmpty { request.context.selection = "" }
+        if state.selection.isEmpty { request.selection = "" }
         let text = try await generate(request)
         try Task.checkCancellation()
         state.draft = text
@@ -328,29 +328,34 @@ final class HelpMeWriteController {
     state.input = sent.text
   }
 
-  private func generate(_ request: HelpMeWriteWriter.Request) async throws -> String {
-    let show: @MainActor (String) -> Void = { [weak self] piece in
-      guard let self, self.state.phase == .writing, !Task.isCancelled else { return }
+  private func generate(_ request: WritingRequest) async throws -> String {
+    let cancel = CancelFlag()
+    let show = Shell.Listener { [weak self] piece in
+      guard let self, self.state.phase == .writing, !cancel.isCancelled() else { return }
       self.state.draft += piece
     }
     if settings.writeProvider == "local" {
       guard await model.local.ensureServer() else {
-        throw ClaudeCLI.RefineError.failed(String(localized: "Ollama isn't running."))
+        throw BackendFailure(message: String(localized: "Ollama isn't running."))
       }
-      model.local.noteLoaded(settings.localModel)
-      return try await HelpMeWriteWriter.ollama(request, model: settings.localModel, onDelta: show)
+      let server = model.local.server, tag = settings.localModel
+      return try await background(cancel: cancel) {
+        try server.write(model: tag, request: request, cancel: cancel, listener: show)
+      }
     }
     guard let setup = claudeSetup else {
-      throw ClaudeCLI.RefineError.failed(String(localized: "Claude Code isn't installed. See Dictation settings."))
+      throw BackendFailure(message: String(localized: "Claude Code isn't installed. See Dictation settings."))
     }
-    let text = try await HelpMeWriteWriter.claude(request, setup: setup, starter: starter, onDelta: show)
-    if isOpen { starter.prepare(setup) }  // for "make it shorter"
+    let text = try await background(cancel: cancel) { [starter] in
+      try starter.write(launch: setup, request: request, cancel: cancel, listener: show)
+    }
+    if isOpen { starter.prepare(launch: setup) }  // for "make it shorter"
     return text
   }
 
-  private var claudeSetup: ClaudeSession.Setup? {
+  private var claudeSetup: ClaudeLaunch? {
     model.claude.setup(
-      model: settings.writeModel, effort: settings.writeEffort, prompt: HelpMeWriteWriter.instructions)
+      model: settings.writeModel, effort: settings.writeEffort, prompt: writingInstructions())
   }
 
   /// Stops writing and goes back to what was there before.
@@ -444,7 +449,7 @@ final class HelpMeWriteController {
     writing?.cancel()
     copying?.cancel()
     shot?.cancel()
-    starter.drop()
+    starter.release()
     panel.hide()
     reset()
   }

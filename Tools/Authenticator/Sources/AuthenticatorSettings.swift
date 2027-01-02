@@ -10,7 +10,7 @@ struct AuthenticatorSettingsView: View {
     Section {
       ShortcutRecorderRow(
         "Show codes at the cursor", current: model.shortcut,
-        defaultShortcut: AuthenticatorModel.defaultShortcut,
+        defaultShortcut: AuthenticatorModel.defaultShortcut, works: model.shortcutWorks,
         onPause: { model.pauseHotKey($0) }, onSet: { model.setShortcut($0) })
     } header: {
       Text("Shortcut")

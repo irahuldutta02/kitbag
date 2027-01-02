@@ -56,11 +56,7 @@ struct SnippetsView: View {
   }
 
   private var filtered: [Snippet] {
-    let q = editor.query.trimmingCharacters(in: .whitespaces)
-    guard !q.isEmpty else { return store.snippets }
-    return store.snippets.filter {
-      [$0.name, $0.keyword, $0.text].contains { $0.localizedCaseInsensitiveContains(q) }
-    }
+    listFilter(store.snippets, editor.query) { [$0.name, $0.keyword, $0.text] }
   }
 
   // MARK: List

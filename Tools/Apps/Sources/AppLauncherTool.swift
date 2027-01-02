@@ -136,7 +136,16 @@ private struct LauncherRow: View {
   let selected: Bool
   let open: () -> Void
 
-  private var running: Bool { app.service && toggle?.isOn == true }
+  private var activity: ToolActivity { app.service ? toggle?.activity() ?? .stopped : .stopped }
+
+  /// What a service is doing changes by itself, so these parts look again every second.
+  @ViewBuilder private func live<V: View>(@ViewBuilder _ content: @escaping () -> V) -> some View {
+    if app.service {
+      TimelineView(.periodic(from: .now, by: 1)) { _ in content() }
+    } else {
+      content()
+    }
+  }
 
   var body: some View {
     HStack(spacing: 8) {
@@ -146,7 +155,7 @@ private struct LauncherRow: View {
           icon
           VStack(alignment: .leading, spacing: 1) {
             Text(app.name).font(.callout.weight(.medium)).lineLimit(1)
-            subtitle.font(.caption).lineLimit(1)
+            live { subtitle }.font(.caption).lineLimit(1)
           }
           Spacer(minLength: 4)
         }
@@ -173,10 +182,14 @@ private struct LauncherRow: View {
   @ViewBuilder private var subtitle: some View {
     if let error = toggle?.error {
       Text(error).foregroundStyle(KitbagUI.danger).help(error)
-    } else if running, let detail = toggle?.detail {
-      detail().foregroundStyle(KitbagUI.success)
-    } else if running {
-      Text("Running").foregroundStyle(KitbagUI.success)
+    } else if activity.isRunning {
+      HStack(spacing: 4) {
+        StatusDot(color: KitbagUI.success, active: true, size: 5)
+        if let detail = toggle?.detail { detail() } else { Text(activity.label) }
+      }
+      .foregroundStyle(KitbagUI.success)
+    } else if let problem = activity.detail {
+      Text(problem).foregroundStyle(KitbagUI.warning)
     } else {
       Text(app.summary).foregroundStyle(.secondary)
     }
@@ -184,8 +197,14 @@ private struct LauncherRow: View {
 
   private var controls: some View {
     HStack(spacing: 2) {
-      if running && !app.isSwitch {
-        action("stop.fill", tint: KitbagUI.danger, help: "Stop") { toggle?.set(false) }
+      if !app.isSwitch {
+        live {
+          if activity.isRunning {
+            action("stop.fill", tint: KitbagUI.danger, help: "Stop") { toggle?.stop() }
+          } else if app.canStart {
+            action("play.fill", tint: KitbagUI.success, help: "Start") { toggle?.start() }
+          }
+        }
       }
       if app.id == "dictation" {
         action("clock.arrow.circlepath", help: "History") {

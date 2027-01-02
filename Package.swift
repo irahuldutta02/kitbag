@@ -7,13 +7,24 @@ import PackageDescription
 // the script by hand, add `--manifest-cache none` once.)
 let tinyASR = FileManager.default.fileExists(atPath: Context.packageDirectory + "/vendor/tinyasr/lib/libtinyasr.a")
 
+// Kitbag's backend is written in Rust (Rust/core) and compiled by scripts/build-core.sh.
+let rustCore = Context.packageDirectory + "/vendor/kitbag-core"
+guard FileManager.default.fileExists(atPath: rustCore + "/lib/libkitbag_core.a") else {
+  fatalError("Build the Rust core first: ./scripts/build-core.sh")
+}
+
 // Layout: Core (shared protocol/registry) <- Tools/* (independent, never import each other) <- App.
 let package = Package(
   name: "Kitbag",
   platforms: [.macOS(.v14)],
   products: [.executable(name: "Kitbag", targets: ["Kitbag"])],
   targets: [
-    .target(name: "KitbagCore", path: "Core/Sources"),
+    .systemLibrary(name: "kitbag_coreFFI", path: "vendor/kitbag-core/include"),
+    .target(
+      name: "KitbagRust", dependencies: ["kitbag_coreFFI"], path: "vendor/kitbag-core/swift",
+      linkerSettings: [.unsafeFlags(["-L\(rustCore)/lib"]), .linkedLibrary("kitbag_core"), .linkedLibrary("compression")]),
+
+    .target(name: "KitbagCore", dependencies: ["KitbagRust"], path: "Core/Sources"),
     .testTarget(name: "KitbagCoreTests", dependencies: ["KitbagCore"], path: "Core/Tests"),
 
     .target(name: "FileShelf", dependencies: ["KitbagCore"], path: "Tools/FileShelf/Sources"),
@@ -55,6 +66,12 @@ let package = Package(
     .target(name: "Snippets", dependencies: ["KitbagCore"], path: "Tools/Snippets/Sources"),
     .testTarget(name: "SnippetsTests", dependencies: ["Snippets"], path: "Tools/Snippets/Tests"),
 
+    .target(name: "Uninstaller", dependencies: ["KitbagCore"], path: "Tools/Uninstaller/Sources"),
+    .testTarget(name: "UninstallerTests", dependencies: ["Uninstaller"], path: "Tools/Uninstaller/Tests"),
+
+    .target(name: "QuickSearch", dependencies: ["KitbagCore"], path: "Tools/QuickSearch/Sources"),
+    .testTarget(name: "QuickSearchTests", dependencies: ["QuickSearch"], path: "Tools/QuickSearch/Tests"),
+
     .target(name: "Apps", dependencies: ["KitbagCore"], path: "Tools/Apps/Sources"),
     .testTarget(name: "AppsTests", dependencies: ["Apps"], path: "Tools/Apps/Tests"),
 
@@ -88,7 +105,7 @@ let package = Package(
         "KitbagCore", "FileShelf", "SystemMonitor", "SpeedTest", "DevTools",
         "Audio",
         "Blip", "Apps", "Calculator", "Mirror", "Dictation", "Clipboard", "Authenticator", "VideoPlayer", "ScriptRunner",
-        "Caffeinate", "TypingPractice", "KeyboardCleaner", "Snippets",
+        "Caffeinate", "TypingPractice", "KeyboardCleaner", "Snippets", "QuickSearch", "Uninstaller",
       ],
       path: "App/Sources"),
   ],

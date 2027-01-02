@@ -9,6 +9,7 @@
 /build/
 /release/
 /vendor/
+/Rust/target/
 DerivedData/
 *.app
 *.dSYM/

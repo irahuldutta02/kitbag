@@ -42,13 +42,10 @@ private struct DeleteAccountsView: View {
   @ObservedObject var selection: DeleteSelection
 
   private var shown: [AuthEntry] {
-    let q = selection.query.trimmingCharacters(in: .whitespaces)
     let all = model.entries.sorted {
       $0.primary.localizedCaseInsensitiveCompare($1.primary) == .orderedAscending
     }
-    return q.isEmpty
-      ? all
-      : all.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.issuer.localizedCaseInsensitiveContains(q) }
+    return listFilter(all, selection.query) { [$0.title, $0.issuer] }
   }
 
   var body: some View {

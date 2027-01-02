@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
+import KitbagCore
 import PDFKit
 import Quartz
 import UniformTypeIdentifiers
@@ -90,10 +91,19 @@ struct ConvertOptions {
   var quality = 0.85  // JPG and HEIC when not compressing
   var compress: CompressLevel?
   var stripMetadata = false
+  /// Raised when the person stops it.
+  var cancel: CancelFlag?
   var effectiveQuality: Double { compress?.quality ?? quality }
+
+  func stopped(by cancel: CancelFlag) -> ConvertOptions {
+    var options = self
+    options.cancel = cancel
+    return options
+  }
 }
 
-/// Converts images and PDFs. Pure functions of files in and files out, with no UI or shelf state.
+/// Reads and writes the formats macOS knows. Which files are converted, where they go and what becomes
+/// of the originals is decided in Rust (shelf.rs), which calls this through `ShelfConverter`.
 enum Converter {
   /// `other` is anything with no format of its own to convert to (folders, apps, archives, unknown
   /// types): those can still be zipped.
@@ -166,7 +176,7 @@ enum Converter {
     let quality = options.effectiveQuality
     let stripMetadata = options.stripMetadata
     let base = url.deletingPathExtension().lastPathComponent
-    if format == .zip { return [try zipItem(url, into: dir)] }
+    if format == .zip { return [URL(fileURLWithPath: try backend { try zipItem(path: url.path, folder: dir.path) })] }
     switch kind(of: url) {
     case .image:
       if format == .pdf {
@@ -193,7 +203,7 @@ enum Converter {
       // Many pages go into their own folder, so they don't flood the destination.
       var target = dir
       if doc.pageCount > 1 {
-        target = uniqueFolder(dir, "\(base) pages")
+        target = unique(dir, "\(base) pages", "")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
       }
       for i in 0..<doc.pageCount {
@@ -205,18 +215,18 @@ enum Converter {
       }
       return outs
     case .document: return [try convertDocument(url, to: format, into: dir)]
-    case .audio, .video: return [try convertMedia(url, to: format, into: dir)]
+    case .audio, .video: return [try convertMedia(url, to: format, into: dir, cancel: options.cancel)]
     case .other: throw ConvertError.unreadable
     }
   }
 
   /// Joins images and PDFs, in the given order, into one PDF. Files that can't be read are skipped
   /// and reported in `skipped`.
-  static func merge(_ urls: [URL], into dir: URL) throws -> (output: URL, skipped: [String]) {
+  static func merge(_ urls: [URL], into dir: URL, cancel: CancelFlag? = nil) throws -> (output: URL, skipped: [String]) {
     let doc = PDFDocument()
     var skipped: [String] = []
     for url in urls {
-      try Task.checkCancellation()
+      if cancel?.isCancelled() == true { throw CancellationError() }
       do {
         switch kind(of: url) {
         case .image: try appendImage(url, to: doc)
@@ -226,11 +236,9 @@ enum Converter {
           for i in 0..<src.pageCount { if let p = src.page(at: i)?.copy() as? PDFPage { doc.insert(p, at: doc.pageCount) } }
         default: continue
         }
-      } catch is CancellationError {
-        throw CancellationError()
       } catch { skipped.append(url.lastPathComponent) }
     }
-    try Task.checkCancellation()
+    if cancel?.isCancelled() == true { throw CancellationError() }
     guard doc.pageCount > 0 else { throw ConvertError.empty }
     return (try write(doc, base: mergedName(urls), into: dir), skipped)
   }
@@ -315,11 +323,7 @@ enum Converter {
 
   /// "a + b" for two files, "a + 3 more" for more.
   static func mergedName(_ urls: [URL]) -> String {
-    func short(_ u: URL) -> String { String(u.deletingPathExtension().lastPathComponent.prefix(40)) }
-    guard let first = urls.first else { return String(localized: "Merged") }
-    if urls.count == 1 { return short(first) }
-    if urls.count == 2 { return "\(short(first)) + \(short(urls[1]))" }
-    return String(localized: "\(short(first)) + \(urls.count - 1) more")
+    KitbagRust.mergedName(paths: urls.map(\.path))
   }
 
   /// Camera, date, location and keyword info worth carrying over. Orientation and pixel size are
@@ -461,25 +465,8 @@ enum Converter {
     return out
   }
 
-  static func uniqueFolder(_ dir: URL, _ name: String) -> URL {
-    var url = dir.appendingPathComponent(name, isDirectory: true)
-    var n = 2
-    while FileManager.default.fileExists(atPath: url.path) {
-      url = dir.appendingPathComponent("\(name) \(n)", isDirectory: true)
-      n += 1
-    }
-    return url
-  }
-
-  /// `name.ext`, or `name 2.ext`, `name 3.ext`… when that already exists.
+  /// `name.ext`, or `name 2.ext`, `name 3.ext`… when that already exists. No extension for a folder.
   static func unique(_ dir: URL, _ base: String, _ ext: String) -> URL {
-    let fm = FileManager.default
-    var url = dir.appendingPathComponent(base).appendingPathExtension(ext)
-    var n = 2
-    while fm.fileExists(atPath: url.path) {
-      url = dir.appendingPathComponent("\(base) \(n)").appendingPathExtension(ext)
-      n += 1
-    }
-    return url
+    URL(fileURLWithPath: unusedPath(folder: dir.path, name: base, extension: ext))
   }
 }

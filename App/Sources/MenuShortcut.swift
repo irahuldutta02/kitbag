@@ -56,13 +56,8 @@ struct MenuShortcutSection: View {
   var body: some View {
     Section {
       ShortcutRecorderRow(
-        "Open Kitbag menu", current: menu.shortcut, defaultShortcut: MenuShortcut.defaultShortcut,
+        "Open Kitbag menu", current: menu.shortcut, defaultShortcut: MenuShortcut.defaultShortcut, works: menu.works,
         onPause: { menu.pause($0) }, onSet: { menu.set($0) })
-      if !menu.works {
-        Label("Shortcut is taken by another app.", systemImage: "exclamationmark.triangle.fill")
-          .font(.caption)
-          .foregroundStyle(KitbagUI.warning)
-      }
     } header: {
       Text("Shortcut")
     } footer: {

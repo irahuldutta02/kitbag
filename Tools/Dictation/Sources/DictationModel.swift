@@ -324,7 +324,7 @@ final class DictationModel: ObservableObject {
         overlay.state.reset()
         if useWhisper {
           whisper.binary = local.whisperBinary
-          whisper.modelPath = LocalSetup.whisperModelURL(settings.whisperModel).path
+          whisper.modelPath = LocalSetup.whisperModelPath(settings.whisperModel)
           whisper.allowed = settings.allowedLanguages
           recorder = whisper
         } else if useTiny {
@@ -342,7 +342,7 @@ final class DictationModel: ObservableObject {
         phase = .listening
         listeningSince = Date()
         if !speakingToWrite, settings.provider == "claude", let setup = cleanupSetup {
-          starter.prepare(setup)  // gets going while the person talks
+          starter.prepare(launch: setup)  // gets going while the person talks
         }
         if speakingToWrite {
           overlay.hide()  // Help Me Write draws its own waveform; drop any old notice
@@ -396,7 +396,7 @@ final class DictationModel: ObservableObject {
     let spoke = listeningSince.map { Date().timeIntervalSince($0) } ?? 0
     listeningSince = nil
     processing = Task {
-      defer { if !Task.isCancelled { processing = nil; escKey.unregister(); starter.drop() } }
+      defer { if !Task.isCancelled { processing = nil; escKey.unregister(); starter.release() } }
       let raw = await recorder.stop()
       if Task.isCancelled { return }
       silencer.restore()  // recording is over: bring the sound back before the slow clean-up
@@ -410,16 +410,18 @@ final class DictationModel: ObservableObject {
       }
       var text = raw
       var note: String?
-      var usage: ClaudeCLI.Usage?
+      var usage = CleanText(text: raw, inputTokens: 0, outputTokens: 0, cost: 0)
       var usedModel: String?
       let prompt = settings.effectivePrompt
       switch settings.provider {
       case "claude":
         if let setup = cleanupSetup {
           do {
-            let r = try await ClaudeCLI.refine(raw, setup: setup, starter: starter)
-            text = r.text
-            usage = r.usage
+            let cancel = CancelFlag()
+            usage = try await background(cancel: cancel) { [starter] in
+              try starter.refine(launch: setup, transcript: raw, cancel: cancel)
+            }
+            text = usage.text
             usedModel = settings.model
           } catch {
             note = String(localized: "Claude couldn't clean it up, pasted as spoken")
@@ -430,10 +432,11 @@ final class DictationModel: ObservableObject {
       case "local":
         if await local.ensureServer() {
           do {
-            local.noteLoaded(settings.localModel)
-            let r = try await OllamaClient.refine(raw, model: settings.localModel, prompt: prompt)
-            text = r.text
-            usage = r.usage
+            let server = local.server, tag = settings.localModel, cancel = CancelFlag()
+            usage = try await background(cancel: cancel) {
+              try server.refine(model: tag, prompt: prompt, transcript: raw, cancel: cancel)
+            }
+            text = usage.text
             usedModel = settings.localModel
           } catch {
             note = String(localized: "The local model couldn't clean it up, pasted as spoken")
@@ -459,12 +462,8 @@ final class DictationModel: ObservableObject {
       }
       lastText = text
       phase = .idle
-      DictationStats.shared.add(
-        DictationSession(
-          date: Date(), speakSeconds: spoke, rawWords: DictationStats.words(raw),
-          finalWords: DictationStats.words(text), model: usedModel,
-          inputTokens: usage?.inputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0,
-          cost: usage?.cost ?? 0, text: text))
+      usage.text = text
+      DictationStats.shared.add(FinishedDictation(speakSeconds: spoke, raw: raw, result: usage, model: usedModel))
       if !Paster.paste(text) {
         flash(String(localized: "Copied. Press ⌘V to paste (allow Accessibility for auto-paste)"), error: true)
       } else if let note {
@@ -477,12 +476,12 @@ final class DictationModel: ObservableObject {
 
   /// Claude Code, started early for the clean-up of what is being said.
   private let starter = ClaudeStarter()
-  private var cleanupSetup: ClaudeSession.Setup? {
+  private var cleanupSetup: ClaudeLaunch? {
     claude.setup(model: settings.model, effort: settings.effort, prompt: settings.effectivePrompt)
   }
 
   private func cancel() {
-    starter.drop()
+    starter.release()
     // Esc while Help Me Write records: tell it, so its window goes too.
     if let sink = instructionSink {
       instructionSink = nil

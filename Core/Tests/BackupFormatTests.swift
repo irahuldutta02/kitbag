@@ -30,7 +30,7 @@ import Testing
     #expect(throws: BackupError.self) { try BackupFormat.seal(secret, password: "short") }
   }
 
-  @Test func snapshotLeavesOutBackupSettingsAndSystemKeys() {
+  @MainActor @Test func snapshotLeavesOutBackupSettingsAndSystemKeys() {
     #expect(BackupCenter.isBackedUp("kitbag.enabled.dictation"))
     #expect(BackupCenter.isBackedUp("dictation.model"))
     #expect(!BackupCenter.isBackedUp("kitbag.backup.folder"))

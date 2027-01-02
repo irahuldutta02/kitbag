@@ -1,4 +1,5 @@
 import Foundation
+import KitbagCore
 import Testing
 
 @testable import ScriptRunner
@@ -57,43 +58,6 @@ import Testing
   }
 }
 
-@Suite struct ScriptLaunchTests {
-  private let script = URL(fileURLWithPath: "/tmp/my scripts/it's.py")
-
-  @Test func runsThroughTheLoginShellInTheScriptsFolder() {
-    let plan = ScriptLaunch.plan(
-      script: script, language: .python, source: "print(1)", arguments: " --fast ",
-      preferredShell: "/bin/zsh")
-    #expect(plan.shell == "/bin/zsh")
-    #expect(
-      plan.arguments
-        == ["-l", "-i", "-c", #"exec 'python3' '/tmp/my scripts/it'\''s.py' --fast"#])
-    #expect(plan.directory == "/tmp/my scripts")
-    #expect(plan.display == "python3 it's.py --fast")
-  }
-
-  @Test func shebangChoosesTheInterpreter() {
-    #expect(ScriptLaunch.shebang("#!/usr/bin/env python3\r\nx") == ["/usr/bin/env", "python3"])
-    #expect(ScriptLaunch.shebang("print()") == nil)
-    #expect(ScriptLaunch.shebang("#!\n") == nil)
-  }
-
-  @Test func unsupportedShellFallsBackToZsh() {
-    #expect(ScriptLaunch.shell(preferred: "/opt/homebrew/bin/fish") == "/bin/zsh")
-    #expect(ScriptLaunch.shell(preferred: "/bin/bash") == "/bin/bash")
-  }
-
-  @Test func exitStatus() {
-    #expect(ScriptLaunch.Outcome(waitStatus: 0) == .exited(0))
-    #expect(ScriptLaunch.Outcome(waitStatus: 130 << 8) == .exited(130))
-    #expect(ScriptLaunch.Outcome(waitStatus: 9) == .signalled(9))
-  }
-
-  @Test func droppedPathsAreEscaped() {
-    #expect(ScriptLaunch.escapedForTyping("/a b/(c).mp4") == #"/a\ b/\(c\).mp4"#)
-  }
-}
-
 @Suite struct EditorTests {
   @Test func autoIndent() {
     #expect(Indenter.indentation(after: "  if x:", unit: "    ") == "      ")
@@ -118,7 +82,7 @@ import Testing
     try source.write(to: url, atomically: true, encoding: .utf8)
     let language = ScriptLanguage(fileExtension: url.pathExtension)!
     return RunSession(
-      plan: ScriptLaunch.plan(script: url, language: language, source: source, arguments: ""))
+      plan: planScript(script: url.path, interpreter: language.interpreter, source: source, arguments: ""))
   }
 
   private func output(_ s: RunSession) -> String {
@@ -146,7 +110,7 @@ import Testing
     s.terminal.send(txt: "kit\r")
     #expect(await wait { s.outcome != nil })
     #expect(output(s).contains("hello kit True"))
-    #expect(s.outcome == .exited(0))
+    #expect(s.outcome == .exited(code: 0))
     #expect(!s.running)
   }
 
@@ -166,7 +130,7 @@ import Testing
     s.stop()
     #expect(await wait { s.outcome != nil })
     #expect(output(s).contains("cancelled"))
-    #expect(s.outcome == .exited(130))
+    #expect(s.outcome == .exited(code: 130))
   }
 
   @Test func keepsAllOutputOfAQuickScript() async throws {
@@ -244,8 +208,7 @@ import Testing
   }
 
   @Test func closingATabSelectsItsNeighbour() {
-    let plan = ScriptLaunch.plan(
-      script: URL(fileURLWithPath: "/tmp/a.py"), language: .python, source: "", arguments: "")
+    let plan = planScript(script: "/tmp/a.py", interpreter: "python3", source: "", arguments: "")
     var tabs = ScriptTabs()
     for n in 1...3 { tabs.add(RunSession(plan: plan, number: n)) }
     tabs.selected = 1

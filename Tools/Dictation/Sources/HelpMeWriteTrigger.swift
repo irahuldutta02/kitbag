@@ -26,15 +26,18 @@ enum HoldKeys: String, CaseIterable, Identifiable {
     }
   }
 
-  var display: String {
+  /// One for each key to hold.
+  var keys: [String] {
     switch self {
-    case .rightOption: return String(localized: "Right ⌥")
-    case .rightCommand: return String(localized: "Right ⌘")
-    case .rightCommandOption: return String(localized: "Right ⌘ + Right ⌥")
-    case .rightControl: return String(localized: "Right ⌃")
-    case .off: return String(localized: "Off")
+    case .rightOption: return [String(localized: "Right ⌥")]
+    case .rightCommand: return [String(localized: "Right ⌘")]
+    case .rightCommandOption: return [String(localized: "Right ⌘"), String(localized: "Right ⌥")]
+    case .rightControl: return [String(localized: "Right ⌃")]
+    case .off: return []
     }
   }
+
+  var display: String { self == .off ? String(localized: "Off") : keys.joined(separator: " + ") }
 }
 
 /// Turns raw modifier changes into Help Me Write gestures. Pure, so every ordering can be tested:

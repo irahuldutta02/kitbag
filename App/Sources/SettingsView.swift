@@ -297,7 +297,7 @@ struct SettingsView: View {
   }
 }
 
-/// Shared look: colored icon tiles, per-tool colors and descriptions.
+/// Shared look: colored icon tiles, per-tool colors.
 enum Look {
   static func tint(_ id: String) -> Color {
     [
@@ -307,56 +307,12 @@ enum Look {
       "authenticator": Color(red: 0.0, green: 0.60, blue: 0.50), "calculator": .brown, "portmanager": .teal,
       "mirror": Color(red: 0.80, green: 0.56, blue: 0.0), "videoplayer": Color(red: 0.96, green: 0.35, blue: 0.24),
       "scriptrunner": .indigo, "caffeinate": .orange, "typingpractice": .green, "keyboardcleaner": .gray,
-      "snippets": .teal,
+      "snippets": .teal, "uninstaller": .pink, "quicksearch": .indigo,
     ][id] ?? .gray
   }
 
-  static let blurb: [String: LocalizedStringKey] = [
-    "fileshelf":
-      "A temporary shelf for files while you move, convert, or compress them between apps.",
-    "systemmonitor":
-      "Live CPU, memory, storage, network throughput, and battery health at a glance.",
-    "speedtest": "Measure download, upload, and latency against Cloudflare's servers in one tap.",
-    "devtools":
-      "Pick screen colors, measure pixels, and manage GitHub accounts, Docker, databases, Node, and Python.",
-    "audio": "Switch audio output and input devices instantly, or combine multiple outputs.",
-    "authenticator":
-      "Two-factor codes in your menu bar with QR scanning and encrypted storage.",
-    "clipboard": "Searchable clipboard history. ⌥⌘V pastes from anywhere.",
-    "launcher":
-      "All your small apps in one place.",
-    "apps":
-      "Quick on/off switches for Google Drive, Proton Drive, Wispr Flow, OpenWhispr, and FineTune.",
-    "mirror": "See yourself in a small window, or in a tab of a Kitbag window.",
-    "portmanager": "See what is listening on your ports, group them, and stop a port or a whole group.",
-    "calculator":
-      "A quick calculator.",
-    "caffeinate": "Keep your Mac awake for a while, or until you turn it off.",
-    "typingpractice": "Timed typing tests with your speed, accuracy, and best score.",
-    "keyboardcleaner": "Lock the keyboard while you wipe it.",
-    "snippets": "Type :name in any app and get your text.",
-    "scriptrunner":
-      "Edit and run your own Python and JavaScript files in a real terminal.",
-    "dictation":
-      "Speak and have your words cleaned up and pasted where you type, or ask for a draft, rewrite or reply.",
-    "videoplayer":
-      "Play local MKV, MP4, and HEVC videos in your chosen browser with audio tracks, subtitles, and hardware upscaling.",
-  ]
-
-  /// What a tool needs from macOS, shown under its description so nobody is surprised by a prompt.
-  static let needs: [String: LocalizedStringKey] = [
-    "clipboard": "Accessibility, to paste into the app in front.",
-    "authenticator": "Camera or Screen Recording, only when you scan a QR code.",
-    "dictation": "Microphone, Speech Recognition and Accessibility (Input Monitoring for the Globe key).",
-    "snippets": "Accessibility, to see what you type and expand it.",
-    "keyboardcleaner": "Accessibility, to lock the keys.",
-    "mirror": "Camera.",
-    "apps": "Accessibility, only to keep a companion app's window hidden.",
-    "videoplayer": "Nothing from macOS. Needs FFmpeg (installed from here).",
-  ]
-
   /// Tools whose settings view builds its own sections instead of one options section.
-  static let ownSections: Set<String> = ["dictation", "authenticator", "apps", "videoplayer"]
+  static let ownSections: Set<String> = ["dictation", "authenticator", "apps", "videoplayer", "quicksearch"]
 
   static let optionsTitle: [String: LocalizedStringKey] = [
     "fileshelf": "Behavior", "systemmonitor": "Monitoring", "devtools": "Runtimes & Services",
@@ -414,27 +370,13 @@ private struct ToolPage: View {
     return isSmallApp ? idle.tool(for: descriptor) : nil
   }
 
-  // MARK: Page header: big icon, name, description, on/off
+  // MARK: Page header: big icon, name, on/off
 
   private var header: some View {
     Section {
       HStack(spacing: 14) {
         Look.tile(bigIcon, Look.tint(descriptor.id), size: 50)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(descriptor.name).font(.title3.weight(.semibold))
-          if let b = Look.blurb[descriptor.id] {
-            Text(b)
-              .font(.callout)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          if let n = Look.needs[descriptor.id] {
-            Label { Text(n) } icon: { Image(systemName: "lock.shield") }
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
+        Text(descriptor.name).font(.title3.weight(.semibold))
         Spacer(minLength: 12)
         if available {
           Toggle("Enabled", isOn: enabled).labelsHidden().toggleStyle(.switch)
@@ -474,16 +416,7 @@ private struct ToolPage: View {
         Look.tile(ToolIcon(descriptor), Look.tint(descriptor.id), size: 28)
         VStack(alignment: .leading, spacing: 1) {
           Text(descriptor.name).font(.callout.weight(.medium))
-          Group {
-            if !available {
-              Text("Not installed")
-            } else if descriptor.id == "blip" {
-              Text("Adds “Send with Blip” to the shelf")
-            } else {
-              Text(Look.blurb[descriptor.id] ?? "")
-            }
-          }
-          .font(.caption).foregroundStyle(.secondary)
+          if !available { Text("Not installed").font(.caption).foregroundStyle(.secondary) }
         }
         Spacer()
         if available {

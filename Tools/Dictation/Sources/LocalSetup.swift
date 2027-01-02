@@ -56,7 +56,7 @@ final class LocalSetup: ObservableObject {
   @Published var error: String?
 
   private let settings: DictationSettings
-  private var server: Process?
+  let server = OllamaServer()
 
   init(settings: DictationSettings) { self.settings = settings }
 
@@ -67,121 +67,65 @@ final class LocalSetup: ObservableObject {
       .appendingPathComponent("Kitbag/whisper")
   }
 
-  static func whisperModelURL(_ id: String) -> URL {
-    whisperDir.appendingPathComponent("ggml-\(id).bin")
-  }
-
-  private static func firstExecutable(_ paths: [String]) -> String? {
-    paths.first(where: FileManager.default.isExecutableFile)
-  }
+  /// Nil until it has been downloaded.
+  static func whisperModelPath(_ id: String) -> String? { whisperModel(folder: whisperDir.path, id: id) }
 
   func refresh() {
-    whisperBinary = Self.firstExecutable(["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"])
-    ollamaPath = Self.firstExecutable([
-      "/opt/homebrew/bin/ollama", "/usr/local/bin/ollama",
-      "/Applications/Ollama.app/Contents/Resources/ollama",
-    ])
-    whisperModelReady = FileManager.default.fileExists(
-      atPath: Self.whisperModelURL(settings.whisperModel).path)
-    localReady = Self.ollamaHasModel(settings.localModel)
+    whisperBinary = whisperPath()
+    ollamaPath = KitbagRust.ollamaPath()
+    whisperModelReady = Self.whisperModelPath(settings.whisperModel) != nil
+    localReady = ollamaHasModel(tag: settings.localModel)
   }
-
-  /// Ollama keeps a manifest file for every model it has downloaded.
-  static func ollamaHasModel(_ tag: String) -> Bool {
-    let parts = tag.split(separator: ":", maxSplits: 1).map(String.init)
-    guard let name = parts.first, !name.isEmpty else { return false }
-    let version = parts.count > 1 ? parts[1] : "latest"
-    var url = URL(fileURLWithPath: NSHomeDirectory())
-      .appendingPathComponent(".ollama/models/manifests/registry.ollama.ai")
-    if !name.contains("/") { url.appendPathComponent("library") }
-    url.appendPathComponent(name)
-    url.appendPathComponent(version)
-    return FileManager.default.fileExists(atPath: url.path)
-  }
-
-  /// Models Kitbag has asked Ollama to load this session.
-  private var loadedModels: Set<String> = []
-  func noteLoaded(_ tag: String) { loadedModels.insert(tag) }
 
   /// Dictation is off: free the models. A server Kitbag started is shut down; one that was already
   /// running (or the Ollama app) stays up, but the models Kitbag loaded are unloaded from memory.
-  func stop() {
-    let tags = loadedModels
-    loadedModels = []
-    if let server, server.isRunning {
-      server.terminate()  // only the server Kitbag started itself
-    } else if !tags.isEmpty {
-      Task.detached { for tag in tags { await OllamaClient.unload(tag) } }
+  func stop() { server.stop() }
+
+  /// Makes sure the Ollama server is answering, starting it if needed.
+  func ensureServer() async -> Bool {
+    let server = server
+    return await Shell.work("ollama serve") { _ in server.ensure() }
+  }
+
+  /// Installs or removes a helper with Homebrew.
+  private func brew(
+    _ busy: ReferenceWritableKeyPath<LocalSetup, String?>, install: Bool, _ name: String
+  ) {
+    perform(busy, install ? String(localized: "Installing…") : String(localized: "Removing…")) {
+      try brewTool(install: install, name: name)
     }
-    server = nil
+  }
+
+  private func perform(
+    _ busy: ReferenceWritableKeyPath<LocalSetup, String?>, _ label: String, _ work: @escaping @Sendable () throws -> Void
+  ) {
+    guard self[keyPath: busy] == nil else { return }
+    error = nil
+    self[keyPath: busy] = label
+    Task {
+      do { try await background(work) } catch { self.error = error.localizedDescription }
+      self[keyPath: busy] = nil
+      refresh()
+    }
   }
 
   // MARK: Whisper
 
-  func installWhisper() {
-    guard whisperBusy == nil else { return }
-    guard let brew = Shell.brewPath else {
-      error = String(localized: "Homebrew isn't installed (brew.sh).")
-      return
-    }
-    error = nil
-    whisperBusy = String(localized: "Installing…")
-    Task {
-      let r = await Shell.run(brew, ["install", "whisper-cpp"], env: ["NONINTERACTIVE": "1"])
-      whisperBusy = nil
-      if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "brew failed" }
-      refresh()
-    }
-  }
+  func installWhisper() { brew(\.whisperBusy, install: true, "whisper-cpp") }
 
   func downloadWhisperModel() {
     guard whisperBusy == nil else { return }
-    let id = settings.whisperModel
-    guard let url = URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-\(id).bin")
-    else { return }
-    error = nil
-    whisperBusy = String(localized: "Downloading…")
+    let id = settings.whisperModel, folder = Self.whisperDir.path
     whisperProgress = 0
     let token = UUID()
     whisperToken = token
-    try? FileManager.default.createDirectory(at: Self.whisperDir, withIntermediateDirectories: true)
-    let dest = Self.whisperModelURL(id)
-    Task { [weak self] in
-      guard let self else { return }
-      let failure = await Self.download(url, to: dest) { p in
-        Task { @MainActor in if self.whisperToken == token { self.whisperProgress = p } }
-      }
-      whisperToken = UUID()  // a progress report still in flight must not bring the busy state back
-      whisperBusy = nil
-      whisperProgress = nil
-      if let failure { error = failure }
-      refresh()
+    let progress = ProgressRelay { [weak self] p in
+      // A report still on its way must not bring the busy state back.
+      if self?.whisperToken == token, self?.whisperBusy != nil { self?.whisperProgress = p }
     }
-  }
-
-  private final class Holder: @unchecked Sendable { var observation: NSKeyValueObservation? }
-
-  nonisolated static func download(
-    _ url: URL, to dest: URL, progress: @escaping @Sendable (Double) -> Void
-  ) async -> String? {
-    await withCheckedContinuation { cont in
-      let holder = Holder()
-      let task = URLSession.shared.downloadTask(with: url) { tmp, response, err in
-        holder.observation = nil
-        if let err { return cont.resume(returning: err.localizedDescription) }
-        guard let tmp, (response as? HTTPURLResponse)?.statusCode == 200 else {
-          return cont.resume(returning: String(localized: "The download failed."))
-        }
-        do {
-          try? FileManager.default.removeItem(at: dest)
-          try FileManager.default.moveItem(at: tmp, to: dest)
-          cont.resume(returning: nil)
-        } catch { cont.resume(returning: error.localizedDescription) }
-      }
-      holder.observation = task.progress.observe(\.fractionCompleted) { p, _ in
-        progress(p.fractionCompleted)
-      }
-      task.resume()
+    perform(\.whisperBusy, String(localized: "Downloading…")) { [weak self] in
+      defer { DispatchQueue.main.async { MainActor.assumeIsolated { self?.whisperProgress = nil } } }
+      try KitbagRust.downloadWhisperModel(folder: folder, id: id, listener: progress)
     }
   }
 
@@ -192,183 +136,54 @@ final class LocalSetup: ObservableObject {
         String(localized: "The file is removed from this Mac. You can download it again later."),
         action: String(localized: "Delete"))
     else { return }
-    try? FileManager.default.removeItem(at: Self.whisperModelURL(settings.whisperModel))
+    KitbagRust.deleteWhisperModel(folder: Self.whisperDir.path, id: settings.whisperModel)
     refresh()
   }
 
   func uninstallWhisper() {
-    guard whisperBusy == nil, let brew = Shell.brewPath,
+    guard whisperBusy == nil,
       Shell.confirm(
         String(localized: "Uninstall Whisper?"),
         String(localized: "whisper-cpp is removed with Homebrew. Downloaded models stay until you delete them."),
         action: String(localized: "Uninstall"))
     else { return }
-    error = nil
-    whisperBusy = String(localized: "Removing…")
-    Task { [weak self] in
-      guard let self else { return }
-      let r = await Shell.run(brew, ["uninstall", "whisper-cpp"], env: ["NONINTERACTIVE": "1"])
-      whisperBusy = nil
-      if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "brew failed" }
-      refresh()
-    }
+    brew(\.whisperBusy, install: false, "whisper-cpp")
   }
 
   // MARK: Ollama and local models
 
-  func deleteLocalModel() {
-    guard ollamaBusy == nil, let ollama = ollamaPath else { return }
-    let tag = settings.localModel
-    guard
-      Shell.confirm(
-        String(localized: "Delete \(tag)?"),
-        String(localized: "The model is removed from Ollama and frees its disk space. You can download it again later."),
-        action: String(localized: "Delete"))
-    else { return }
-    error = nil
-    ollamaBusy = String(localized: "Removing…")
-    Task { [weak self] in
-      guard let self else { return }
-      if await ensureServer() {
-        let r = await Shell.run(ollama, ["rm", tag])
-        if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "Couldn't remove it." }
-      }
-      ollamaBusy = nil
-      refresh()
-    }
-  }
+  func installOllama() { brew(\.ollamaBusy, install: true, "ollama") }
 
   func uninstallOllama() {
-    guard ollamaBusy == nil, let brew = Shell.brewPath,
+    guard ollamaBusy == nil,
       Shell.confirm(
         String(localized: "Uninstall Ollama?"),
         String(localized: "Ollama is removed with Homebrew. Models you downloaded stay in ~/.ollama until you delete them first."),
         action: String(localized: "Uninstall"))
     else { return }
-    error = nil
     stop()
-    ollamaBusy = String(localized: "Removing…")
-    Task { [weak self] in
-      guard let self else { return }
-      let r = await Shell.run(brew, ["uninstall", "ollama"], env: ["NONINTERACTIVE": "1"])
-      ollamaBusy = nil
-      if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "brew failed" }
-      refresh()
-    }
+    brew(\.ollamaBusy, install: false, "ollama")
   }
 
-  func installOllama() {
-    guard ollamaBusy == nil else { return }
-    guard let brew = Shell.brewPath else {
-      error = String(localized: "Homebrew isn't installed (brew.sh).")
-      return
-    }
-    error = nil
-    ollamaBusy = String(localized: "Installing…")
-    Task {
-      let r = await Shell.run(brew, ["install", "ollama"], env: ["NONINTERACTIVE": "1"])
-      ollamaBusy = nil
-      if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "brew failed" }
-      refresh()
-    }
+  func deleteLocalModel() {
+    let tag = settings.localModel, server = server
+    guard ollamaBusy == nil,
+      Shell.confirm(
+        String(localized: "Delete \(tag)?"),
+        String(localized: "The model is removed from Ollama and frees its disk space. You can download it again later."),
+        action: String(localized: "Delete"))
+    else { return }
+    perform(\.ollamaBusy, String(localized: "Removing…")) { try server.remove(model: tag) }
   }
 
   func downloadLocalModel() {
-    guard ollamaBusy == nil, let ollama = ollamaPath else { return }
-    let tag = settings.localModel
-    error = nil
-    ollamaBusy = String(localized: "Starting…")
+    guard ollamaBusy == nil else { return }
+    let tag = settings.localModel, server = server
     let token = UUID()
     ollamaToken = token
-    Task { [weak self] in
-      guard let self else { return }
-      guard await ensureServer() else {
-        ollamaToken = UUID()
-        ollamaBusy = nil
-        error = String(localized: "Couldn't start Ollama.")
-        return
-      }
-      let r = await Shell.run(ollama, ["pull", tag]) { [weak self] chunk in
-        let last = chunk.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
-          .components(separatedBy: CharacterSet(charactersIn: "\r\n")).map { $0.trimmingCharacters(in: .whitespaces) }
-          .last { !$0.isEmpty }
-        if let last, self?.ollamaToken == token { self?.ollamaBusy = last }
-      }
-      ollamaToken = UUID()  // output still queued for the main actor must not bring the busy state back
-      ollamaBusy = nil
-      if r?.ok != true { error = r?.output.split(separator: "\n").last.map(String.init) ?? "pull failed" }
-      refresh()
+    let progress = Shell.Listener { [weak self] line in
+      if self?.ollamaToken == token, self?.ollamaBusy != nil { self?.ollamaBusy = line }
     }
-  }
-
-  /// Makes sure the Ollama server is answering, starting it if needed.
-  func ensureServer() async -> Bool {
-    if await OllamaClient.isUp() { return true }
-    guard let path = ollamaPath else { return false }
-    if server?.isRunning != true {
-      let p = Process()
-      p.executableURL = URL(fileURLWithPath: path)
-      p.arguments = ["serve"]
-      p.standardOutput = FileHandle.nullDevice
-      p.standardError = FileHandle.nullDevice
-      p.standardInput = FileHandle.nullDevice
-      do { try p.run() } catch { return false }
-      server = p
-    }
-    for _ in 0..<40 {
-      try? await Task.sleep(nanoseconds: 250_000_000)
-      if await OllamaClient.isUp() { return true }
-    }
-    return false
-  }
-}
-
-/// Cleans up a transcript with a model running in Ollama (for example Gemma or Llama).
-enum OllamaClient {
-  static let base = URL(string: "http://127.0.0.1:11434")!
-
-  static func isUp() async -> Bool {
-    var req = URLRequest(url: base.appendingPathComponent("api/tags"))
-    req.timeoutInterval = 1.5
-    guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
-    return (resp as? HTTPURLResponse)?.statusCode == 200
-  }
-
-  /// Asks Ollama to drop a model from memory right now.
-  static func unload(_ model: String) async {
-    var req = URLRequest(url: base.appendingPathComponent("api/generate"))
-    req.httpMethod = "POST"
-    req.timeoutInterval = 5
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "keep_alive": 0])
-    _ = try? await URLSession.shared.data(for: req)
-  }
-
-  static func refine(_ text: String, model: String, prompt: String = ClaudeCLI.instructions) async throws -> ClaudeCLI.Refined {
-    var req = URLRequest(url: base.appendingPathComponent("api/chat"))
-    req.httpMethod = "POST"
-    req.timeoutInterval = 90
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    let body: [String: Any] = [
-      // Reasoning models would otherwise think at length before tidying a sentence.
-      "model": model, "stream": false, "keep_alive": "30m", "think": false,
-      "options": ["temperature": 0.2, "num_ctx": 4096],
-      "messages": [
-        ["role": "system", "content": prompt],
-        ["role": "user", "content": "<transcript>\(text)</transcript>"],
-      ],
-    ]
-    req.httpBody = try JSONSerialization.data(withJSONObject: body)
-    let (data, resp) = try await URLSession.shared.data(for: req)
-    guard (resp as? HTTPURLResponse)?.statusCode == 200,
-      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let message = obj["message"] as? [String: Any], let content = message["content"] as? String
-    else { throw ClaudeCLI.RefineError.failed(String(localized: "Ollama didn't answer.")) }
-    let cleaned = ClaudeCLI.clean(content)
-    guard !cleaned.isEmpty else { throw ClaudeCLI.RefineError.failed(String(localized: "Empty answer.")) }
-    var usage = ClaudeCLI.Usage()  // local, so no cost
-    usage.inputTokens = (obj["prompt_eval_count"] as? NSNumber)?.intValue ?? 0
-    usage.outputTokens = (obj["eval_count"] as? NSNumber)?.intValue ?? 0
-    return ClaudeCLI.Refined(text: cleaned, usage: usage)
+    perform(\.ollamaBusy, String(localized: "Starting…")) { try server.download(model: tag, listener: progress) }
   }
 }

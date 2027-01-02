@@ -11,6 +11,8 @@ public struct LauncherEntry: Identifiable {
   /// Keeps running after you open it (dictation, the video server, running scripts): its row shows
   /// that it is on and offers a way to stop it.
   public var service = false
+  /// A service that can be started without opening anything.
+  public var canStart = false
   /// Opening it means switching it on or off; it has no window.
   public var isSwitch = false
   /// Works in the background whenever it is enabled; there is nothing to start or stop.
@@ -24,10 +26,7 @@ public struct LauncherEntry: Identifiable {
 
   /// True if every word of the query appears in the name, description or keywords.
   public func matches(_ query: String) -> Bool {
-    let text = "\(title) \(summary) \(keywords)"
-    return query.split(whereSeparator: \.isWhitespace).allSatisfy {
-      text.localizedStandardContains($0)
-    }
+    !listFilter([self], query, anyOrder: true) { [$0.title, $0.summary, $0.keywords] }.isEmpty
   }
 }
 
@@ -49,7 +48,7 @@ public final class LauncherLayout: ObservableObject {
     LauncherEntry(
       id: "videoplayer", title: "Video Player", summary: "Play local videos in your browser",
       symbol: "play.rectangle.fill", tint: Color(red: 0.96, green: 0.35, blue: 0.24), service: true,
-      hasSettings: true, keywords: "movie mkv mp4"),
+      canStart: true, hasSettings: true, keywords: "movie mkv mp4"),
     LauncherEntry(
       id: "mirror", title: "Mirror", summary: "See yourself through the camera",
       symbol: "person.crop.square", tint: .yellow, keywords: "webcam"),
@@ -66,6 +65,9 @@ public final class LauncherLayout: ObservableObject {
     LauncherEntry(
       id: "keyboardcleaner", title: "Clean Keyboard", summary: "Lock the keys while you wipe",
       symbol: "keyboard", tint: .gray, keywords: "lock cleaning"),
+    LauncherEntry(
+      id: "uninstaller", title: "Uninstaller", summary: "Remove an app and the files it left",
+      symbol: "xmark.bin.fill", tint: .pink, keywords: "uninstall delete remove app cleaner leftover"),
     LauncherEntry(
       id: "snippets", title: "Snippets", summary: "Type :name, get your text",
       symbol: "text.badge.plus", tint: .teal, alwaysOn: true, hasSettings: true,

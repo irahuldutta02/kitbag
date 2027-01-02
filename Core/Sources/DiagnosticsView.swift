@@ -57,13 +57,13 @@ public struct DiagnosticsPage: View {
 
     Section("CPU") {
       MetricChart(
-        samples: diag.samples, unit: "%", kitbag: \.appCPU, helpers: \.helperCPU,
+        samples: diag.samples, unit: "%", kitbag: \.appCpu, helpers: \.helperCpu,
         recording: diag.isRecording, hint: "100% is one full core.")
     }
 
     Section("Memory") {
       MetricChart(
-        samples: diag.samples, unit: " MB", kitbag: \.appMemoryMB, helpers: \.helperMemoryMB,
+        samples: diag.samples, unit: " MB", kitbag: \.appMemoryMb, helpers: \.helperMemoryMb,
         recording: diag.isRecording, hint: "Memory footprint, as Activity Monitor counts it.")
     }
 

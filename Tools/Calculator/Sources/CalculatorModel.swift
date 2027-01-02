@@ -1,3 +1,4 @@
+import KitbagCore
 import SwiftUI
 
 @MainActor
@@ -10,8 +11,8 @@ final class CalculatorModel: ObservableObject {
 
   /// Live answer while typing; nil when the expression isn't complete yet.
   var preview: String? {
-    guard !expression.isEmpty, let v = CalculatorEngine.evaluate(expression) else { return nil }
-    let s = CalculatorEngine.format(v)
+    guard !expression.isEmpty, let v = calculate(text: expression) else { return nil }
+    let s = formatNumber(v: v)
     return s == expression ? nil : s
   }
 
@@ -20,8 +21,8 @@ final class CalculatorModel: ObservableObject {
   func clear() { expression = "" }
 
   func equals() {
-    guard let v = CalculatorEngine.evaluate(expression) else { return }
-    let result = CalculatorEngine.format(v)
+    guard let v = calculate(text: expression) else { return }
+    let result = formatNumber(v: v)
     history.insert((expression, result), at: 0)
     if history.count > 20 { history.removeLast() }
     expression = result

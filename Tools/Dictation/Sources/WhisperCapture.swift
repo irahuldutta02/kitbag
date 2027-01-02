@@ -78,23 +78,10 @@ final class WhisperCapture: Recorder {
     defer { try? FileManager.default.removeItem(at: wav) }
     guard seconds > 0.4 else { return "" }  // a tap, not speech
 
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("kitbag-\(UUID().uuidString)").path
-    let threads = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount - 2))
-    var lang = language
-    if lang == "auto", !allowed.isEmpty,
-      let r = await Shell.run(binary, ["-m", modelPath, "-f", wav.path, "-dl", "-t", "\(threads)"], cancellable: true),
-      let detected = Self.parseDetected(r.output)
-    {
-      lang = Self.resolve(detected, allowed: allowed)
-    }
-    if Task.isCancelled { return "" }
-    _ = await Shell.run(
-      binary, ["-m", modelPath, "-f", wav.path, "-l", lang, "-nt", "-np", "-t", "\(threads)", "-otxt", "-of", base],
-      cancellable: true)
-    let out = URL(fileURLWithPath: base + ".txt")
-    defer { try? FileManager.default.removeItem(at: out) }
-    guard let text = try? String(contentsOf: out, encoding: .utf8) else { return "" }
-    return Self.tidy(text)
+    let job = WhisperJob(
+      program: binary, model: modelPath, recording: wav.path, language: language, allowed: allowed)
+    let cancel = CancelFlag()
+    return (try? await background(cancel: cancel) { whisperTranscribe(job: job, cancel: cancel) }) ?? ""
   }
 
   func cancel() {
@@ -110,28 +97,6 @@ final class WhisperCapture: Recorder {
   private func cleanup() {
     if let wav { try? FileManager.default.removeItem(at: wav) }
     wav = nil
-  }
-
-  /// The language whisper-cli reports after `-dl`, for example "xx" from "auto-detected language: xx (p = 0.93)".
-  nonisolated static func parseDetected(_ output: String) -> String? {
-    guard let r = output.range(of: "auto-detected language: ") else { return nil }
-    let code = output[r.upperBound...].prefix { $0.isLetter }
-    return code.isEmpty ? nil : String(code)
-  }
-
-  /// With auto-detect, a guess outside the languages you picked is corrected when you picked just one.
-  nonisolated static func resolve(_ detected: String, allowed: [String]) -> String {
-    if allowed.contains(detected) { return detected }
-    return allowed.count == 1 ? allowed[0] : detected
-  }
-
-  /// Joins lines and drops markers Whisper prints for silence or noise, like [BLANK_AUDIO].
-  nonisolated static func tidy(_ s: String) -> String {
-    let noMarks = s.replacingOccurrences(of: "\\[[A-Za-z_ ]+\\]", with: " ", options: .regularExpression)
-    return noMarks.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { !$0.isEmpty }.joined(separator: " ")
-      .replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   /// Converts whatever the microphone delivers to 16 kHz mono and writes it out.

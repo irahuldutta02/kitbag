@@ -1,11 +1,10 @@
-import CryptoKit
 import Foundation
 import IOKit
 
 /// All of Kitbag's secrets (Authenticator accounts, the backup key, the backup password) in ONE
 /// encrypted file in Application Support, read once and then kept in memory while Kitbag runs.
 ///
-/// The file is sealed with AES-256-GCM under a key derived from this Mac's hardware ID, so reading
+/// The file (Rust/core/src/sealed.rs) is sealed with AES-256-GCM under a key derived from this Mac's hardware ID, so reading
 /// it never shows a password prompt, however often Kitbag is updated. It can't be opened on another
 /// Mac (use a password backup to move). The name is historical: secrets used to live in the Keychain,
 /// which asks for the Mac password after every update; they are moved out of it on first unlock.
@@ -40,9 +39,6 @@ public final class KitbagKeychain: @unchecked Sendable {
       message ?? "Keychain: " + (SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)")
     }
   }
-
-  private static let magic = Array("KSEC".utf8)
-  private static let version: UInt8 = 1
 
   private let fileURL: URL
   private let machineID: @Sendable () -> String?
@@ -121,62 +117,37 @@ public final class KitbagKeychain: @unchecked Sendable {
 
   // MARK: The file
 
-  private func fileKey() throws -> SymmetricKey {
+  private func machine() throws -> String {
     guard let id = machineID(), !id.isEmpty else {
       throw Failure(status: errSecDecode, message: "This Mac's identity couldn't be read.")
     }
-    return HKDF<SHA256>.deriveKey(
-      inputKeyMaterial: SymmetricKey(data: Data(id.utf8)),
-      salt: Data("com.irahuldutta.Kitbag.secrets.v1".utf8), info: Data("file".utf8), outputByteCount: 32)
+    return id
   }
 
   /// nil only when there is no file; a file that can't be opened throws, so it is never mistaken for "empty".
   private func readFile() throws -> [String: Data]? {
-    guard let file = try? Data(contentsOf: fileURL) else { return nil }
-    let bytes = [UInt8](file)
-    guard bytes.count > 5, Array(bytes[0..<4]) == Self.magic else {
-      throw Failure(status: errSecDecode, message: "Kitbag's saved secrets are damaged.")
-    }
-    guard bytes[4] <= Self.version else {
-      throw Failure(status: errSecDecode, message: "Kitbag's saved secrets were made by a newer version. Update Kitbag.")
-    }
-    do {
-      let box = try AES.GCM.SealedBox(combined: Data(bytes[5...]))
-      let plain = try AES.GCM.open(box, using: try fileKey(), authenticating: Data(bytes[0..<5]))
-      guard let dict = try PropertyListSerialization.propertyList(from: plain, options: [], format: nil) as? [String: Data] else {
-        throw Failure(status: errSecDecode)
-      }
-      return dict
-    } catch let e as Failure {
-      throw e
-    } catch {
-      throw Failure(
-        status: errSecDecode,
-        message: "Kitbag's saved secrets can't be opened on this Mac. Restore from a password backup.")
+    guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+    do { return try readSecrets(path: fileURL.path, machine: try machine()) } catch let e as SealError {
+      let message =
+        switch e {
+        case .NotRecognized: "Kitbag's saved secrets are damaged."
+        case .Newer: "Kitbag's saved secrets were made by a newer version. Update Kitbag."
+        case .Failed(let reason): "Kitbag's saved secrets couldn't be read: \(reason)"
+        default: "Kitbag's saved secrets can't be opened on this Mac. Restore from a password backup."
+        }
+      throw Failure(status: errSecDecode, message: message)
     }
   }
 
   private func writeFile(_ dict: [String: Data]) throws {
-    do {
-      let header = Data(Self.magic + [Self.version])
-      let plain = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
-      let box = try AES.GCM.seal(plain, using: try fileKey(), authenticating: header)
-      let fm = FileManager.default
-      try fm.createDirectory(
-        at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true,
-        attributes: [.posixPermissions: 0o700])
-      try (header + box.combined!).write(to: fileURL, options: .atomic)
-      try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-      // Tied to this Mac's hardware, so a copy in Time Machine or a sync folder is no use anywhere else.
-      var url = fileURL
-      var values = URLResourceValues()
-      values.isExcludedFromBackup = true
-      try? url.setResourceValues(values)
-    } catch let e as Failure {
-      throw e
-    } catch {
-      throw Failure(status: errSecIO, message: "Couldn't save Kitbag's secrets: \(error.localizedDescription)")
+    do { try writeSecrets(path: fileURL.path, machine: try machine(), secrets: dict) } catch let e as SealError {
+      throw Failure(status: errSecIO, message: "Couldn't save Kitbag's secrets: \(e.localizedDescription)")
     }
+    // Tied to this Mac's hardware, so a copy in Time Machine or a sync folder is no use anywhere else.
+    var url = fileURL
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? url.setResourceValues(values)
   }
 
   /// The Mac's hardware UUID: the same across updates and macOS reinstalls, different on every Mac.

@@ -33,14 +33,14 @@ extension AuthenticatorModel {
         }.value
         finishImport(result, source)
         return
-      } catch ThirdPartyImport.Failure.needsPassword {
+      } catch ThirdPartyImport.Failure.NeedsPassword {
         guard let typed = Self.askPassword("Enter the export password", message, source: source) else { return }
         password = typed
-      } catch ThirdPartyImport.Failure.wrongPassword {
+      } catch ThirdPartyImport.Failure.WrongPassword {
         message = "That password didn't unlock the file. Try again."
         guard let typed = Self.askPassword("Wrong password", message, source: source) else { return }
         password = typed
-      } catch ThirdPartyImport.Failure.unsupported(let what) {
+      } catch ThirdPartyImport.Failure.Unsupported(let what) {
         Dialogs.show("Can't read this file", "It uses \(what), which this version doesn't understand.")
         return
       } catch {

@@ -116,6 +116,7 @@ final class ToolPopups: NSObject, NSWindowDelegate {
   private static func width(_ id: String) -> CGFloat {
     [
       "dictation": 380, "calculator": 280, "speedtest": 340, "mirror": 328, "portmanager": 400, "snippets": 460,
+      "uninstaller": 460,
     ][id] ?? 320
   }
 

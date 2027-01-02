@@ -7,6 +7,7 @@
   <key>com.apple.security.network.client</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
   <key>com.apple.security.device.camera</key><true/>
+  <key>com.apple.security.automation.apple-events</key><true/>
   <!-- Not sandboxed: Kitbag runs brew and docker, quits other apps and reads process info. -->
 </dict>
 </plist>

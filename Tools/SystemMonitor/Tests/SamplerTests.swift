@@ -1,16 +1,10 @@
 import Foundation
+import KitbagCore
 import Testing
 
 @testable import SystemMonitor
 
 @MainActor @Suite struct SamplerTests {
-  @Test func cpuUsageMath() {
-    #expect(SystemSampler.cpuUsage(prev: [0, 0, 0, 0], cur: [30, 20, 50, 0]) == 0.5)
-    #expect(SystemSampler.cpuUsage(prev: [5, 5, 5, 5], cur: [5, 5, 5, 5]) == 0)
-    // 32-bit counter wrap
-    #expect(SystemSampler.cpuUsage(prev: [UInt32.max - 9, 0, 0, 0], cur: [10, 0, 20, 0]) == 0.5)
-  }
-
   @Test func liveSnapshotIsSane() {
     var s = SystemSampler()
     _ = s.sample()
@@ -23,19 +17,8 @@ import Testing
     if let h = snap.battery?.health { #expect((0...1).contains(h)) }
   }
 
-  @Test func processesAreGroupedBySource() {
-    let helper =
-      "/Applications/Google Chrome.app/Contents/Frameworks/X.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
-    let main = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    #expect(ProcessSampler.groupKey(path: helper).id == ProcessSampler.groupKey(path: main).id)
-    #expect(ProcessSampler.groupKey(path: main).name == "Google Chrome")
-    let daemon = ProcessSampler.groupKey(path: "/usr/libexec/mds_stores")
-    #expect(daemon.name == "mds_stores")
-    #expect(daemon.appPath == nil)
-  }
-
   @Test func liveProcessListIsGroupedAndIncludesSelf() {
-    var p = ProcessSampler()
+    let p = ProcessMeter()
     let groups = p.sample()
     #expect(!groups.isEmpty)
     #expect(groups.contains { $0.pids.contains(getpid()) && $0.isSelf })

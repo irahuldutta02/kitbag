@@ -1,6 +1,5 @@
 import AppKit
 import Carbon.HIToolbox
-import SwiftUI
 
 /// A customizable global keyboard shortcut (virtual key code + Carbon modifier flags).
 public struct KeyShortcut: Equatable, Sendable {
@@ -14,14 +13,18 @@ public struct KeyShortcut: Equatable, Sendable {
     self.label = label
   }
 
-  public var display: String {
-    var s = ""
-    if modifiers & UInt32(controlKey) != 0 { s += "⌃" }
-    if modifiers & UInt32(optionKey) != 0 { s += "⌥" }
-    if modifiers & UInt32(shiftKey) != 0 { s += "⇧" }
-    if modifiers & UInt32(cmdKey) != 0 { s += "⌘" }
-    return s + label
+  /// The Globe / fn key on its own. It can't be a global hot key, so whoever offers it watches it itself.
+  public static let fn = KeyShortcut(keyCode: UInt32(kVK_Function), modifiers: 0, label: "fn")
+  public var isFn: Bool { keyCode == UInt32(kVK_Function) && modifiers == 0 }
+
+  /// One for each key to press.
+  public var keys: [String] {
+    if isFn { return ["🌐 fn"] }
+    let all = [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")]
+    return all.filter { modifiers & UInt32($0.0) != 0 }.map(\.1) + [label]
   }
+
+  public var display: String { keys.joined() }
 
   public static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
     var m: UInt32 = 0
@@ -75,119 +78,5 @@ public struct KeyShortcut: Equatable, Sendable {
       d.removeObject(forKey: "\(prefix).mods")
       d.removeObject(forKey: "\(prefix).label")
     }
-  }
-}
-
-@MainActor private final class RecorderBox: ObservableObject {
-  @Published var recording = false
-  @Published var errorMessage: String?
-  var monitor: Any?
-}
-
-/// Reusable Settings row for recording, resetting, or clearing a global keyboard shortcut.
-public struct ShortcutRecorderRow: View {
-  let title: LocalizedStringKey
-  let current: KeyShortcut?
-  let defaultShortcut: KeyShortcut
-  let allowsClear: Bool
-  let onPause: (Bool) -> Void
-  let onSet: (KeyShortcut?) -> Bool
-
-  @StateObject private var box = RecorderBox()
-
-  public init(
-    _ title: LocalizedStringKey,
-    current: KeyShortcut?,
-    defaultShortcut: KeyShortcut,
-    allowsClear: Bool = true,
-    onPause: @escaping (Bool) -> Void,
-    onSet: @escaping (KeyShortcut?) -> Bool
-  ) {
-    self.title = title
-    self.current = current
-    self.defaultShortcut = defaultShortcut
-    self.allowsClear = allowsClear
-    self.onPause = onPause
-    self.onSet = onSet
-  }
-
-  public var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      LabeledContent(title) {
-        HStack(spacing: 8) {
-          Text(
-            box.recording
-              ? "Press new keys…"
-              : (current?.display ?? "Off")
-          )
-          .font(.system(.body, design: .rounded).weight(.medium))
-          .foregroundStyle(
-            box.recording ? Color.accentColor : (current == nil ? .secondary : .primary)
-          )
-          .padding(.horizontal, 10)
-          .padding(.vertical, 4)
-          .background(
-            .quaternary.opacity(0.6),
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-          )
-          if current != defaultShortcut && !box.recording {
-            Button("Reset") {
-              box.errorMessage = nil
-              if !onSet(defaultShortcut) {
-                box.errorMessage = "\(defaultShortcut.display) is taken by another app."
-              }
-            }
-            .controlSize(.small)
-          }
-          if allowsClear && current != nil && !box.recording {
-            Button("Clear") {
-              box.errorMessage = nil
-              _ = onSet(nil)
-            }
-            .controlSize(.small)
-          }
-          Button(box.recording ? "Cancel" : "Change") {
-            box.recording ? stopRecording() : startRecording()
-          }
-          .controlSize(.small)
-        }
-      }
-      if let err = box.errorMessage {
-        Text(err).font(.caption).foregroundStyle(KitbagUI.danger)
-      }
-    }
-    .onDisappear { if box.recording { stopRecording() } }
-  }
-
-  private func startRecording() {
-    box.errorMessage = nil
-    box.recording = true
-    onPause(true)
-    box.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-      if e.keyCode == 53 {  // Esc
-        stopRecording()
-        return nil
-      }
-      let mods = KeyShortcut.carbonModifiers(e.modifierFlags)
-      guard KeyShortcut.isUsableGlobally(mods) else {
-        NSSound.beep()
-        box.errorMessage = String(localized: "Include ⌘, ⌃ or ⌥ so the shortcut doesn't get in the way of typing.")
-        return nil
-      }
-      let next = KeyShortcut(
-        keyCode: UInt32(e.keyCode), modifiers: mods, label: KeyShortcut.label(for: e))
-      stopRecording()
-      if !onSet(next) {
-        box.errorMessage = "\(next.display) is taken by another app. Try a different one."
-      }
-      return nil
-    }
-  }
-
-  private func stopRecording() {
-    if let m = box.monitor { NSEvent.removeMonitor(m) }
-    box.monitor = nil
-    box.recording = false
-    onPause(false)
   }
 }

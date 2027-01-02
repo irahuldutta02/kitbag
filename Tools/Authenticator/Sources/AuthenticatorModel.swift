@@ -73,7 +73,7 @@ final class AuthenticatorModel: ObservableObject {
     guard !loaded else { return }
     do {
       if let data = try storage.load(interactive: interactive) {
-        entries = try Backup.makeDecoder().decode([AuthEntry].self, from: data)
+        entries = try Backup.load(data)
       }
       loaded = true
       locked = false
@@ -137,10 +137,7 @@ final class AuthenticatorModel: ObservableObject {
 
   /// Pinned first, then by name. The search looks at the service and the title.
   func filtered(_ query: String) -> [AuthEntry] {
-    let q = query.trimmingCharacters(in: .whitespaces)
-    let list = q.isEmpty ? entries : entries.filter {
-      $0.title.localizedCaseInsensitiveContains(q) || $0.issuer.localizedCaseInsensitiveContains(q)
-    }
+    let list = listFilter(entries, query) { [$0.title, $0.issuer] }
     return list.sorted {
       if $0.pinned != $1.pinned { return $0.pinned }
       let a = rankedCopies[$0.id] ?? 0, b = rankedCopies[$1.id] ?? 0
@@ -234,7 +231,7 @@ final class AuthenticatorModel: ObservableObject {
       return false
     }
     do {
-      try storage.save(try Backup.makeEncoder().encode(next))
+      try storage.save(Backup.save(next))
     } catch {
       storageError = "Couldn't save. \(error.localizedDescription)"
       return false
@@ -282,13 +279,13 @@ final class AuthenticatorModel: ObservableObject {
     var next = entries
     next[i].copies += 1
     // Never worth a password prompt: if macOS would ask, the count just isn't saved.
-    guard let data = try? Backup.makeEncoder().encode(next), (try? storage.save(data, interactive: false)) != nil else { return }
+    guard (try? storage.save(Backup.save(next), interactive: false)) != nil else { return }
     entries = next
   }
 
   // MARK: Backup (the app-wide backup in Settings ▸ General uses these)
 
-  func exportBackup() throws -> Data { try Backup.encode(entries) }
+  func exportBackup() -> Data { Backup.encode(entries) }
 
   /// Merges a backup into the current accounts; nothing is removed or replaced.
   func restore(from data: Data) -> RestoreSummary {

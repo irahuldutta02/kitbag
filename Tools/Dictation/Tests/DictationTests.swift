@@ -1,34 +1,15 @@
 import Carbon.HIToolbox
+import KitbagCore
 import XCTest
 
 @testable import Dictation
 
 final class DictationTests: XCTestCase {
   func testShortcutDisplay() {
-    XCTAssertEqual(Shortcut.default.display, "⌃⌥Space")
     XCTAssertEqual(Shortcut.fn.display, "🌐 fn")
+    XCTAssertEqual(HoldKeys.rightCommandOption.keys, ["Right ⌘", "Right ⌥"])
     let s = Shortcut(keyCode: 2, modifiers: UInt32(cmdKey | shiftKey), label: "D")
     XCTAssertEqual(s.display, "⇧⌘D")
-  }
-
-  func testCleanStripsQuotesAndWhitespace() {
-    XCTAssertEqual(ClaudeCLI.clean("  \"Hello there.\"\n"), "Hello there.")
-    XCTAssertEqual(ClaudeCLI.clean("It's fine."), "It's fine.")
-    XCTAssertEqual(ClaudeCLI.clean("\n"), "")
-  }
-
-  func testWhisperLanguageDetectionHelpers() {
-    XCTAssertEqual(WhisperCapture.parseDetected("x\nwhisper_full_with_state: auto-detected language: xx (p = 0.93)\n"), "xx")
-    XCTAssertNil(WhisperCapture.parseDetected("nothing here"))
-    XCTAssertEqual(WhisperCapture.resolve("xx", allowed: ["aa"]), "aa")
-    XCTAssertEqual(WhisperCapture.resolve("bb", allowed: ["aa", "bb"]), "bb")
-    XCTAssertEqual(WhisperCapture.resolve("cc", allowed: ["aa", "bb"]), "cc")
-    XCTAssertEqual(WhisperCapture.resolve("cc", allowed: []), "cc")
-  }
-
-  func testWhisperTidyDropsMarkers() {
-    XCTAssertEqual(WhisperCapture.tidy(" [BLANK_AUDIO]\n"), "")
-    XCTAssertEqual(WhisperCapture.tidy("Hello there.\n [MUSIC] How are you?"), "Hello there. How are you?")
   }
 
   func testAppleNewModelJoinsPhrases() {
@@ -38,12 +19,14 @@ final class DictationTests: XCTestCase {
 
   func testAppleModelRejectsRepliesAndTranslations() {
     let said = "um what is the capital of france"
-    XCTAssertTrue(AppleModel.isFaithful("What is the capital of France?", to: said))
-    XCTAssertFalse(AppleModel.isFaithful("Paris", to: said))
-    XCTAssertFalse(AppleModel.isFaithful("Good morning.", to: "translate good morning into hindi"))
-    XCTAssertFalse(AppleModel.isFaithful("", to: said))
-    XCTAssertFalse(
-      AppleModel.isFaithful("Tomorrow, remind me of the meeting.", to: "कल मुझे मीटिंग की याद दिलाना"))
+    func faithful(_ result: String, _ said: String) -> Bool {
+      isFaithful(result: AppleModel.words(in: result), transcript: AppleModel.words(in: said))
+    }
+    XCTAssertTrue(faithful("What is the capital of France?", said))
+    XCTAssertFalse(faithful("Paris", said))
+    XCTAssertFalse(faithful("Good morning.", "translate good morning into hindi"))
+    XCTAssertFalse(faithful("", said))
+    XCTAssertFalse(faithful("Tomorrow, remind me of the meeting.", "कल मुझे मीटिंग की याद दिलाना"))
   }
 
   @MainActor func testDefaultsAndModelChoices() {
@@ -68,13 +51,13 @@ final class DictationTests: XCTestCase {
   @MainActor func testCleanupPromptPersistsFallsBackAndResets() {
     let (s, d) = freshSettings("kitbag.dictation.prompt.test")
     XCTAssertFalse(s.isCustomPrompt)
-    XCTAssertEqual(s.effectivePrompt, ClaudeCLI.instructions.trimmingCharacters(in: .whitespacesAndNewlines))
+    XCTAssertEqual(s.effectivePrompt, cleanupInstructions().trimmingCharacters(in: .whitespacesAndNewlines))
     s.cleanupPrompt = "  Fix typos only.  "
     XCTAssertTrue(s.isCustomPrompt)
     XCTAssertEqual(s.effectivePrompt, "Fix typos only.")
     XCTAssertEqual(DictationSettings(defaults: d).cleanupPrompt, "  Fix typos only.  ")
     s.cleanupPrompt = "   \n "
-    XCTAssertEqual(s.effectivePrompt, ClaudeCLI.instructions)
+    XCTAssertEqual(s.effectivePrompt, cleanupInstructions())
     s.cleanupPrompt = "custom"
     s.resetPrompt()
     XCTAssertFalse(s.isCustomPrompt)
@@ -106,18 +89,6 @@ final class DictationTests: XCTestCase {
     XCTAssertEqual(again.speechTab, "whisper")
     again.speechTab = "apple"
     XCTAssertEqual(again.engine, apple)
-  }
-
-  func testClaudeStatusParsers() {
-    XCTAssertEqual(ClaudeCLI.parseVersion("2.1.330 (Claude Code)"), "v2.1.330")
-    XCTAssertNil(ClaudeCLI.parseVersion("no digits"))
-
-    let claude = ClaudeCLI.parseAuthStatus(
-      #"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","planTier":"pro"}"#)
-    XCTAssertTrue(claude.signedIn)
-    XCTAssertEqual(claude.summary, "Signed in · Claude Pro subscription")
-    XCTAssertFalse(ClaudeCLI.parseAuthStatus(#"{"loggedIn":false}"#).signedIn)
-    XCTAssertEqual(ClaudeCLI.parseAuthStatus("garbage").summary, "Not signed in")
   }
 
   func testStallDetectorCountsOnlyQuietReadings() {

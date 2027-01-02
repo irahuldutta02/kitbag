@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import KitbagCore
 
 enum Metric { case cpu, memory }
 
@@ -28,7 +29,7 @@ final class MonitorModel: ObservableObject {
 
   private let defaults: UserDefaults
   private var sampler = SystemSampler()
-  private var processes = ProcessSampler()
+  private var processes = ProcessMeter()
   private(set) var timer: Timer?
 
   init(defaults: UserDefaults = .standard) {
@@ -97,19 +98,12 @@ final class MonitorModel: ObservableObject {
     groups = []
     openGroups = []
     query = ""
-    processes = ProcessSampler()
+    processes = ProcessMeter()
   }
 
   /// Every group matching the search, busiest first for the expanded metric.
   var sortedGroups: [ProcessGroup] {
-    let q = query.trimmingCharacters(in: .whitespaces)
-    let matching =
-      q.isEmpty
-      ? groups
-      : groups.filter { g in
-        g.name.localizedCaseInsensitiveContains(q)
-          || g.members.contains { $0.name.localizedCaseInsensitiveContains(q) }
-      }
+    let matching = listFilter(groups, query) { [$0.name] + $0.members.map(\.name) }
     return expanded == .memory
       ? matching.sorted { $0.memory > $1.memory } : matching.sorted { $0.cpu > $1.cpu }
   }

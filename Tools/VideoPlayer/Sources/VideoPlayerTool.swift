@@ -32,6 +32,18 @@ public final class VideoPlayerTool: KitbagTool {
   /// Switching Video Player on from Quick Toggle (or the Apps grid) starts the server straight away.
   public func switchedOnByUser() { model?.startServerAndKeep() }
 
+  public var activity: ToolActivity {
+    guard let model else { return .stopped }
+    if model.isStarting { return ToolActivity(isRunning: true, detail: String(localized: "Starting…")) }
+    guard model.stats.isRunning else {
+      guard model.startFailed else { return .stopped }
+      return ToolActivity(isRunning: false, detail: String(localized: "Couldn't start"))
+    }
+    let streams = model.stats.activeStreams
+    return ToolActivity(isRunning: true, detail: streams > 0 ? String(localized: "Playing") : nil)
+  }
+  public func startService() { model?.startServerAndKeep() }
+
   /// Opening Video Player from the Apps grid goes straight to the player in your chosen browser.
   public func openWindow() { model?.openPlayer() }
 

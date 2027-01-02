@@ -107,11 +107,12 @@ import KitbagCore
 
   @Test func shortcutIsCustomizableAndRemembered() {
     let m = makeModel()
-    #expect(m.shortcut == .default && m.shortcut.display == "⌥⌘V")
-    m.setShortcut(ClipShortcut(keyCode: 8, modifiers: 256 | 4096, label: "C"))
-    #expect(m.shortcut.display == "⌃⌘C")
+    #expect(m.shortcut == .clipboardDefault && m.shortcut?.display == "⌥⌘V")
+    m.setShortcut(KeyShortcut(keyCode: 8, modifiers: 256 | 4096, label: "C"))
+    #expect(m.shortcut?.display == "⌃⌘C")
     let again = ClipboardModel(dir: dir, defaults: UserDefaults(suiteName: suite)!, pasteboard: pb)
-    #expect(again.shortcut.display == "⌃⌘C")
+    #expect(again.shortcut?.display == "⌃⌘C")
+    #expect(again.setShortcut(nil) && again.shortcut == nil)
   }
 
   @Test func historyIsSavedAndSearchable() {
@@ -139,7 +140,7 @@ import KitbagCore
   @Test func popupIsOnlyAsTallAsItsRows() {
     let few = (1...3).map { ClipItem(id: UUID(), kind: .text, text: "\($0)", hash: "\($0)", date: Date()) }
     let many = (1...40).map { ClipItem(id: UUID(), kind: .text, text: "\($0)", hash: "\($0)", date: Date()) }
-    #expect(ClipboardPopup.height(for: few) == 70 + 12 + 3 * 29)
+    #expect(ClipboardPopup.height(for: few) == CGFloat(76 + 14 + 3 * 32))
     #expect(ClipboardPopup.height(for: many) == ClipboardPopup.maxHeight)
     #expect(CaretLocator.flip(CGRect(x: 10, y: 100, width: 0, height: 20), primaryHeight: 900) == NSRect(x: 10, y: 780, width: 0, height: 20))
   }

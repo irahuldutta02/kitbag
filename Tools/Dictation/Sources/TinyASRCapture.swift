@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import KitbagCore
 
 #if canImport(CTinyASR)
   import CTinyASR
@@ -82,25 +83,6 @@ final class TinyASRCapture: Recorder {
     _ = samples.take()
   }
 
-  /// The model's own code for a language: it may name variants, such as "uz-Latn" for "uz".
-  nonisolated static func code(for language: String, in codes: [String]) -> String {
-    codes.first { $0.caseInsensitiveCompare(language) == .orderedSame }
-      ?? codes.first { $0.lowercased().hasPrefix(language.lowercased() + "-") }
-      ?? language
-  }
-
-  /// Words as TinyASR returns them, made into text.
-  nonisolated static func text(from words: [(text: String, join: Bool)]) -> String {
-    var out = ""
-    for word in words {
-      if !out.isEmpty && !word.join && !out.hasSuffix("\n") && !word.text.hasPrefix("\n") { out += " " }
-      out += word.text
-    }
-    // "..." on the last word is the model's sign that the sentence sounded unfinished, not something said.
-    if out.hasSuffix("...") { out = String(out.dropLast(3)) + "." }
-    return out.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   private nonisolated static var threads: UInt32 {
     UInt32(max(1, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)))
   }
@@ -114,13 +96,13 @@ final class TinyASRCapture: Recorder {
       guard let detector else { return try engine.transcribe(audio[...], in: languages[0]) }
       let overall = detector.rank(audio[...], languages)
       guard !overall.isEmpty else { return "" }  // nobody spoke
-      let pieces = TinyASRSegments.split(audio)
-      let guesses = pieces.map { detector.rank(audio[$0], languages) }
+      let pieces = splitAtPauses(samples: audio.withUnsafeBytes { Data($0) })
+      let guesses = pieces.map { detector.rank(audio[$0.range], languages) }
       var parts: [String] = []
-      for run in TinyASRSegments.runs(pieces, guesses: guesses, overall: overall) {
+      for run in languageRuns(pieces: pieces, guesses: guesses, overall: overall) {
         // The wrong model mostly returns nothing, so an empty answer means: try the next likeliest.
         for language in run.languages {
-          let text = try engine.transcribe(audio[run.range], in: language)
+          let text = try engine.transcribe(audio[run.piece.range], in: language)
           if !text.isEmpty {
             parts.append(text)
             break
@@ -153,7 +135,7 @@ final class TinyASRCapture: Recorder {
       deinit { tinylid_free(model) }
 
       /// The languages, likeliest first, with shares that add up to 1. Empty when there is no speech.
-      func rank(_ audio: ArraySlice<Float>, _ languages: [String]) -> [TinyASRSegments.Guess] {
+      func rank(_ audio: ArraySlice<Float>, _ languages: [String]) -> [LanguageGuess] {
         var speech = [Float](repeating: 0, count: audio.count)
         let count = audio.withUnsafeBufferPointer { tinylid_speech(model, $0.baseAddress, $0.count, &speech) }
         guard count > 4_000 else { return [] }
@@ -190,83 +172,24 @@ final class TinyASRCapture: Recorder {
         }
         guard let models = loaded[pack.id] else { throw TinyError.notReady }
         let codes = (0..<tinyasr_lang_count(models)).compactMap { tinyasr_lang(models, $0).map { String(cString: $0) } }
-        guard let file = tinyasr_file_new(models, code(for: language, in: codes), 0, &message, message.count) else {
+        guard let file = tinyasr_file_new(models, speechCode(language: language, codes: codes), 0, &message, message.count) else {
           throw reason()
         }
         defer { tinyasr_file_free(file) }
-        var words: [(text: String, join: Bool)] = []
+        var answers: [String] = []
         func drain() {
-          while let json = tinyasr_file_next(file) {
-            let list = try? JSONSerialization.jsonObject(with: Data(String(cString: json).utf8)) as? [[String: Any]]
-            for word in list ?? [] {
-              if let text = word["text"] as? String { words.append((text, word["join"] as? Bool == true)) }
-            }
-          }
+          while let json = tinyasr_file_next(file) { answers.append(String(cString: json)) }
         }
         audio.withUnsafeBufferPointer { tinyasr_file_push(file, $0.baseAddress, $0.count) }
         drain()
         tinyasr_file_finish(file)
         drain()
-        return text(from: words)
+        return speechText(answers: answers)
       }
     }
   #endif
 }
 
-/// Divides a recording by language.
-enum TinyASRSegments {
-  struct Guess: Equatable {
-    var language: String
-    var share: Float
-  }
-  struct Run: Equatable {
-    var range: Range<Int>
-    /// Languages to try, likeliest first.
-    var languages: [String]
-  }
-
-  /// Cuts 16 kHz audio in the middle of every pause of 0.4 s or more. Together the pieces are the whole
-  /// recording.
-  static func split(_ audio: [Float]) -> [Range<Int>] {
-    let frame = 320  // 20 ms
-    let levels = stride(from: 0, to: audio.count, by: frame).map { start -> Float in
-      let part = audio[start..<min(start + frame, audio.count)]
-      return (part.reduce(0) { $0 + $1 * $1 } / Float(part.count)).squareRoot()
-    }
-    let sorted = levels.sorted()
-    guard let loudest = sorted.last, loudest > 0 else { return audio.isEmpty ? [] : [0..<audio.count] }
-    // Well above the room's noise, but never so high that quiet speech counts as a pause.
-    let quiet = min(max(sorted[sorted.count / 10] * 3, 0.002), sorted[sorted.count * 9 / 10] * 0.15)
-    var cuts = [0]
-    var silentSince: Int?
-    var spoken = false
-    for (i, level) in levels.enumerated() {
-      if level <= quiet {
-        if silentSince == nil { silentSince = i }
-      } else {
-        if let since = silentSince, spoken, i - since >= 20 { cuts.append((since + i) / 2 * frame) }
-        silentSince = nil
-        spoken = true
-      }
-    }
-    cuts.append(audio.count)
-    return zip(cuts, cuts.dropFirst()).map { $0..<$1 }
-  }
-
-  /// Joins neighbouring pieces of the same language. A piece that is short or unclear goes with the
-  /// language of the recording as a whole, as a word or two is not enough to tell.
-  static func runs(_ pieces: [Range<Int>], guesses: [[Guess]], overall: [Guess]) -> [Run] {
-    var runs: [Run] = []
-    for (piece, guess) in zip(pieces, guesses) {
-      let clear = piece.count >= 16_000 && (guess.first?.share ?? 0) >= 0.65
-      let languages = (clear ? guess : overall).map(\.language)
-      // Silence belongs to whatever is around it.
-      if let last = runs.last, guess.isEmpty || last.languages.first == languages.first {
-        runs[runs.count - 1].range = last.range.lowerBound..<piece.upperBound
-      } else {
-        runs.append(Run(range: piece, languages: languages))
-      }
-    }
-    return runs
-  }
+extension SpeechPiece {
+  var range: Range<Int> { Int(start)..<Int(end) }
 }

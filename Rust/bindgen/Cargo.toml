@@ -1,0 +1,9 @@
+[package]
+name = "bindgen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Writes the Swift side of the bridge from the compiled core."
+
+[dependencies]
+uniffi = { version = "0.33", features = ["cli"] }

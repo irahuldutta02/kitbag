@@ -15,6 +15,9 @@ final class ScriptRunnerTab: AppTab {
     view = host
   }
 
+  var runningCount: Int { model.runningCount }
+  func stopScripts() { model.stopAll() }
+
   func shown() { model.refresh() }
 
   func resignedKey() {

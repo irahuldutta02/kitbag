@@ -1,4 +1,5 @@
 import AppKit
+import KitbagCore
 import UniformTypeIdentifiers
 
 /// Your snippets, kept in `Application Support/Kitbag/snippets.json`. Shared, so Import, Export and
@@ -20,8 +21,7 @@ final class SnippetStore: ObservableObject {
       ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Kitbag/snippets.json")
     // No file yet is normal. A file that exists but can't be read is damaged: never write over it.
-    guard FileManager.default.fileExists(atPath: self.url.path) else { return }
-    do { snippets = try Snippet.read(try Data(contentsOf: self.url)) } catch {
+    do { snippets = try (loadSnippets(path: self.url.path) ?? []).map(Snippet.init) } catch {
       damaged = true
       message = String(localized: "Your saved snippets couldn't be read. They are left untouched.")
     }
@@ -36,7 +36,7 @@ final class SnippetStore: ObservableObject {
     return true
   }
 
-  func json() throws -> Data { try Snippet.json(snippets) }
+  func json() -> Data { Snippet.json(snippets) }
 
   /// True if another snippet already uses the keyword.
   func isTaken(_ keyword: String, except: UUID?) -> Bool {
@@ -64,23 +64,21 @@ final class SnippetStore: ObservableObject {
   @discardableResult
   func merge(_ other: [Snippet], replacing: Bool) -> (added: Int, updated: Int) {
     guard !refuseWhileDamaged() else { return (0, 0) }
-    var added = 0
-    var updated = 0
-    for incoming in other {
-      let existing = snippets.firstIndex {
-        incoming.keyword.isEmpty
-          ? $0.keyword.isEmpty && $0.text == incoming.text : $0.keyword == incoming.keyword
-      }
-      guard let i = existing else {
+    let plan = mergeSnippets(
+      mine: snippets.map(SnippetText.init), other: other.map(SnippetText.init), replacing: replacing)
+    var (added, updated) = (0, 0)
+    for (incoming, step) in zip(other, plan) {
+      switch step {
+      case .add:
         snippets.append(incoming)
         added += 1
-        continue
+      case .replace(let at):
+        var same = incoming
+        same.id = snippets[Int(at)].id  // yours, with new contents
+        snippets[Int(at)] = same
+        updated += 1
+      case .skip: break
       }
-      var same = incoming
-      same.id = snippets[i].id
-      guard replacing, same != snippets[i] else { continue }
-      snippets[i] = same
-      updated += 1
     }
     save()
     return (added, updated)
@@ -89,10 +87,7 @@ final class SnippetStore: ObservableObject {
   private func save() {
     guard !damaged else { return }
     do {
-      try FileManager.default.createDirectory(
-        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try json().write(to: url, options: .atomic)
-      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      try backend { try saveSnippets(path: url.path, snippets: snippets.map(SnippetText.init)) }
     } catch {
       message = error.localizedDescription
     }

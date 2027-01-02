@@ -1,69 +1,5 @@
 import Foundation
-
-/// The backup file: readable JSON with every account's secret, plus the standard `otpauth://`
-/// link for each, so the file can also be imported by other authenticator apps.
-struct BackupFile: Codable {
-  var app = "Kitbag Authenticator"
-  var version = 1
-  var exportedAt = Date()
-  var entries: [BackupEntry] = []
-
-  init(entries: [BackupEntry]) { self.entries = entries }
-
-  /// Only the list is required, so hand-made files and other tools' exports still restore.
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    app = (try? c.decode(String.self, forKey: .app)) ?? app
-    version = (try? c.decode(Int.self, forKey: .version)) ?? 1
-    exportedAt = (try? c.decode(Date.self, forKey: .exportedAt)) ?? Date()
-    entries = try c.decode([BackupEntry].self, forKey: .entries)
-  }
-}
-
-struct BackupEntry: Codable {
-  var id: UUID?
-  var title: String
-  var issuer: String?
-  var secret: String
-  var type: String?
-  var algorithm: String?
-  var digits: Int?
-  var period: Int?
-  var pinned: Bool?
-  var createdAt: Date?
-  var uri: String?
-
-  init(_ e: AuthEntry) {
-    id = e.id
-    title = e.title
-    issuer = e.issuer
-    secret = e.secret
-    type = e.kind.rawValue
-    algorithm = e.algorithm.rawValue
-    digits = e.digits
-    period = e.period
-    pinned = e.pinned
-    createdAt = e.created
-    uri = e.uri
-  }
-
-  /// nil if the secret isn't usable.
-  func entry() -> AuthEntry? {
-    var e = AuthEntry()
-    e.id = id ?? UUID()
-    e.title = title
-    e.issuer = issuer ?? ""
-    e.secret = Base32.normalize(secret)
-    e.kind = type.flatMap { OTPKind(rawValue: $0.uppercased()) } ?? .totp
-    e.algorithm = algorithm.flatMap { OTPAlgorithm(rawValue: $0.uppercased()) } ?? .sha1
-    e.digits = digits.flatMap { (4...10).contains($0) ? $0 : nil } ?? (e.kind == .steam ? 5 : 6)
-    e.period = period.flatMap { (1...300).contains($0) ? $0 : nil } ?? 30
-    e.pinned = pinned ?? false
-    e.created = createdAt ?? Date()
-    if e.title.trimmingCharacters(in: .whitespaces).isEmpty { e.title = e.issuer.isEmpty ? "Account" : e.issuer }
-    return e.secretData == nil ? nil : e
-  }
-}
+import KitbagCore
 
 struct RestoreSummary: Equatable {
   var added = 0
@@ -75,39 +11,40 @@ struct RestoreSummary: Equatable {
   var failure: String?
 }
 
+/// The saved list of accounts and the backup file: readable JSON with every account's secret and its
+/// standard `otpauth://` link. Written and read by Rust/core/src/accounts.rs.
 enum Backup {
-  static func makeEncoder() -> JSONEncoder {
-    let e = JSONEncoder()
-    e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    e.dateEncodingStrategy = .iso8601
-    return e
+  static func save(_ entries: [AuthEntry]) -> Data { encodeAccounts(accounts: entries.map(Account.init)) }
+  static func load(_ data: Data) throws -> [AuthEntry] {
+    try backend { try decodeAccounts(data: data) }.map(AuthEntry.init)
   }
 
-  static func makeDecoder() -> JSONDecoder {
-    let d = JSONDecoder()
-    d.dateDecodingStrategy = .iso8601
-    return d
-  }
-
-  static func encode(_ entries: [AuthEntry]) throws -> Data {
-    try makeEncoder().encode(BackupFile(entries: entries.map(BackupEntry.init)))
+  static func encode(_ entries: [AuthEntry]) -> Data {
+    encodeAccountBackup(accounts: entries.map(Account.init), links: entries.map(\.uri))
   }
 
   /// Accepts this app's backup, a bare list of accounts, or text containing `otpauth://` links.
   /// Returns the usable accounts and how many entries were unusable; nil if not recognized.
   static func decode(_ data: Data) -> (entries: [AuthEntry], invalid: Int)? {
-    let d = makeDecoder()
-    if let file = try? d.decode(BackupFile.self, from: data) { return convert(file.entries) }
-    if let list = try? d.decode([BackupEntry].self, from: data) { return convert(list) }
-    if let text = String(data: data, encoding: .utf8) {
-      let found = OTPImport.parse(text)
-      if !found.isEmpty { return (found, 0) }
-    }
-    return nil
+    decodeAccountBackup(data: data).map { ($0.accounts.map(AuthEntry.init), Int($0.invalid)) }
   }
+}
 
-  private static func convert(_ list: [BackupEntry]) -> (entries: [AuthEntry], invalid: Int) {
-    let converted = list.compactMap { $0.entry() }
-    return (converted, list.count - converted.count)
+extension Account {
+  init(_ e: AuthEntry) {
+    self.init(
+      id: e.id.uuidString, title: e.title, issuer: e.issuer, secret: e.secret, digits: Int64(e.digits),
+      period: Int64(e.period), hash: e.algorithm.hash, steam: e.kind == .steam, pinned: e.pinned,
+      created: e.created.timeIntervalSince1970, copies: Int64(e.copies))
+  }
+}
+
+extension AuthEntry {
+  init(_ a: Account) {
+    self.init(
+      id: UUID(uuidString: a.id) ?? UUID(), title: a.title, issuer: a.issuer, secret: a.secret,
+      digits: Int(a.digits), period: Int(a.period), algorithm: OTPAlgorithm(a.hash),
+      kind: a.steam ? .steam : .totp, pinned: a.pinned, created: Date(timeIntervalSince1970: a.created),
+      copies: Int(a.copies))
   }
 }

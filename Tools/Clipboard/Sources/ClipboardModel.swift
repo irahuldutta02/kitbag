@@ -17,7 +17,7 @@ final class ClipboardModel: ObservableObject {
   @Published var limit: Int {
     didSet {
       defaults.set(limit, forKey: Self.limitKey)
-      trim()
+      arrange(limit: limit)
       save()
     }
   }
@@ -30,7 +30,8 @@ final class ClipboardModel: ObservableObject {
   /// False if another app already owns the shortcut.
   @Published private(set) var shortcutWorks = true
   /// The key combination that opens the pop-up anywhere.
-  @Published private(set) var shortcut: ClipShortcut
+  /// `nil` when turned off.
+  @Published private(set) var shortcut: KeyShortcut?
   private var hotKeyEnabled = false
 
   private static let pausedKey = "kitbag.clipboard.paused"
@@ -58,17 +59,16 @@ final class ClipboardModel: ObservableObject {
     self.pasteboard = pasteboard
     paused = defaults.bool(forKey: Self.pausedKey)
     limit = (defaults.object(forKey: Self.limitKey) as? Int) ?? 200
-    shortcut = ClipShortcut.load(defaults)
+    shortcut = KeyShortcut.load(
+      from: defaults, prefix: KeyShortcut.clipboardPrefix, default: .clipboardDefault)
   }
 
   // MARK: Lifecycle
 
   /// `shortcut: false` skips the global shortcut (tests).
   func start(shortcut: Bool = true) {
-    // The history can hold private text, so only this user may read the folder.
-    try? FileManager.default.createDirectory(
-      at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    load()
+    items = openClips(folder: dir.path).map(ClipItem.init)
+    arrange(limit: nil)
     lastChange = pasteboard.changeCount  // what is already there was copied before we were watching
     let t = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.poll() }
@@ -84,26 +84,26 @@ final class ClipboardModel: ObservableObject {
   }
 
   private func registerHotKey() {
+    guard let shortcut else {
+      hotKey.unregister()
+      shortcutWorks = true
+      return
+    }
     shortcutWorks = hotKey.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers)
   }
 
-  /// Switches to a new shortcut. If another app already owns it, the old one stays and this returns false.
+  /// Switches to a new shortcut, or turns it off. If another app already owns it, the old one stays and
+  /// this returns false.
   @discardableResult
-  func setShortcut(_ new: ClipShortcut) -> Bool {
-    let old = shortcut
-    guard hotKeyEnabled else {
-      shortcut = new
-      new.save(defaults)
-      return true
+  func setShortcut(_ new: KeyShortcut?) -> Bool {
+    if hotKeyEnabled, let new, !hotKey.register(keyCode: new.keyCode, modifiers: new.modifiers) {
+      registerHotKey()
+      return false
     }
-    if hotKey.register(keyCode: new.keyCode, modifiers: new.modifiers) {
-      shortcut = new
-      shortcutWorks = true
-      new.save(defaults)
-      return true
-    }
-    hotKey.register(keyCode: old.keyCode, modifiers: old.modifiers)
-    return false
+    shortcut = new
+    KeyShortcut.save(new, to: defaults, prefix: KeyShortcut.clipboardPrefix)
+    if hotKeyEnabled { registerHotKey() }
+    return true
   }
 
   /// While a new shortcut is being typed, the current one must not fire.
@@ -156,14 +156,13 @@ final class ClipboardModel: ObservableObject {
       item.app = app
       item.detail = capture.detail
       if !capture.payload.isEmpty {
-        let data = try? PropertyListSerialization.data(fromPropertyList: capture.payload, format: .binary, options: 0)
-        guard let data, (try? data.write(to: payloadURL(item.id), options: .atomic)) != nil else { return }
+        let id = item.id.uuidString
+        guard (try? writeClipPayload(folder: dir.path, id: id, payload: capture.payload)) != nil else { return }
         item.hasPayload = true
       }
       items.append(item)
     }
-    sort()
-    trim()
+    arrange(limit: limit)
     save()
   }
 
@@ -175,7 +174,7 @@ final class ClipboardModel: ObservableObject {
     if undoable {
       stage([item], String(localized: "Deleted 1 item"))
     } else {
-      removePayload(item)
+      removePayloads([item])
     }
   }
 
@@ -194,7 +193,7 @@ final class ClipboardModel: ObservableObject {
 
   /// Makes a pending removal final.
   private func finalizeUndo() {
-    undoItems.forEach(removePayload)
+    removePayloads(undoItems)
     undoItems = []
     undoMessage = nil
     undoToken += 1
@@ -206,16 +205,14 @@ final class ClipboardModel: ObservableObject {
     undoMessage = nil
     undoToken += 1
     items += back
-    sort()
-    trim()
+    arrange(limit: limit)
     save()
   }
 
   func togglePin(_ id: UUID) {
     guard let i = items.firstIndex(where: { $0.id == id }) else { return }
     items[i].pinned.toggle()
-    sort()
-    trim()
+    arrange(limit: limit)
     save()
   }
 
@@ -227,26 +224,22 @@ final class ClipboardModel: ObservableObject {
     if undoable {
       stage(removed, removed.count == 1 ? String(localized: "Cleared 1 item") : String(localized: "Cleared \(removed.count) items"))
     } else {
-      removed.forEach(removePayload)
+      removePayloads(removed)
     }
   }
 
   func filtered(_ query: String) -> [ClipItem] {
-    let q = query.trimmingCharacters(in: .whitespaces)
-    return q.isEmpty ? items : items.filter { $0.text.localizedCaseInsensitiveContains(q) }
+    listFilter(items, query) { [$0.text] }
   }
 
-  private func sort() {
-    items.sort { ($0.pinned ? 1 : 0, $0.date) > ($1.pinned ? 1 : 0, $1.date) }
-  }
-
-  /// Drops the oldest unpinned items beyond the limit (they sit at the end).
-  private func trim() {
-    var extra = items.filter { !$0.pinned }.count - limit
-    while extra > 0, let last = items.last, !last.pinned {
-      removePayload(items.removeLast())
-      extra -= 1
-    }
+  /// Pinned first, then newest first; drops the oldest unpinned items beyond the limit.
+  private func arrange(limit: Int?) {
+    let order = arrangeClips(
+      items: items.map { ClipRank(pinned: $0.pinned, date: $0.date.timeIntervalSinceReferenceDate) },
+      limit: limit.map(UInt32.init(clamping:)))
+    let dropped = order.drop.map { items[Int($0)] }
+    items = order.keep.map { items[Int($0)] }
+    removePayloads(dropped)
   }
 
   // MARK: Using an item
@@ -257,7 +250,7 @@ final class ClipboardModel: ObservableObject {
     lastChange = pasteboard.changeCount  // our own write is not a new copy
     if let i = items.firstIndex(where: { $0.id == item.id }) {
       items[i].date = Date()
-      sort()
+      arrange(limit: nil)
       save()
     }
   }
@@ -277,70 +270,42 @@ final class ClipboardModel: ObservableObject {
 
   // MARK: Backup
 
-  private struct Pinned: Codable {
-    var item: ClipItem
-    var payload: Data?
-  }
-
   /// Pinned items with their contents. The rest of the history is passing, and left out.
   func exportPinned() throws -> Data {
-    let pinned = items.filter(\.pinned).map {
-      Pinned(item: $0, payload: $0.hasPayload ? try? Data(contentsOf: payloadURL($0.id)) : nil)
-    }
-    return try PropertyListEncoder().encode(pinned)
+    try backend { try exportClips(folder: dir.path, items: items.filter(\.pinned).map(\.record)) }
   }
 
   /// Adds the pinned items that aren't here, and pins ones that are. Returns how many were added.
   func restorePinned(_ data: Data) throws -> Int {
     var added = 0
-    for saved in try PropertyListDecoder().decode([Pinned].self, from: data) {
-      if let i = items.firstIndex(where: { $0.hash == saved.item.hash }) {
+    for saved in try backend({ try importClips(folder: dir.path, data: data, known: items.map(\.hash)) }) {
+      if let i = items.firstIndex(where: { $0.hash == saved.hash }) {
         items[i].pinned = true
-        continue
+      } else {
+        items.append(ClipItem(saved))
+        added += 1
       }
-      if saved.item.hasPayload {
-        guard let payload = saved.payload,
-          (try? payload.write(to: payloadURL(saved.item.id), options: .atomic)) != nil
-        else { continue }
-      }
-      items.append(saved.item)
-      added += 1
     }
-    sort()
+    arrange(limit: nil)
     save()
     return added
   }
 
   // MARK: Storage
 
-  private var indexURL: URL { dir.appendingPathComponent("history.json") }
-  private func payloadURL(_ id: UUID) -> URL { dir.appendingPathComponent("\(id.uuidString).clip") }
-
   func payload(_ item: ClipItem) -> [String: Data]? {
-    guard item.hasPayload, let data = try? Data(contentsOf: payloadURL(item.id)) else { return nil }
-    return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Data]
+    item.hasPayload ? readClipPayload(folder: dir.path, id: item.id.uuidString) : nil
   }
 
-  private func removePayload(_ item: ClipItem) {
-    thumbs.removeObject(forKey: item.id as NSUUID)
-    if item.hasPayload { try? FileManager.default.removeItem(at: payloadURL(item.id)) }
-  }
-
-  private func load() {
-    guard let data = try? Data(contentsOf: indexURL),
-      let saved = try? JSONDecoder().decode([ClipItem].self, from: data)
-    else { return }
-    items = saved
-    sort()
+  private func removePayloads(_ gone: [ClipItem]) {
+    for item in gone { thumbs.removeObject(forKey: item.id as NSUUID) }
+    let ids = gone.filter(\.hasPayload).map(\.id.uuidString)
+    if !ids.isEmpty { removeClipPayloads(folder: dir.path, ids: ids) }
   }
 
   private func save() {
-    guard let data = try? JSONEncoder().encode(items) else { return }
-    let url = indexURL
-    io.async {
-      try? data.write(to: url, options: .atomic)
-      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
+    let (folder, items) = (dir.path, items)
+    io.async { try? saveClips(folder: folder, items: items.map(\.record)) }
   }
 
   /// Waits for pending writes.
@@ -350,11 +315,9 @@ final class ClipboardModel: ObservableObject {
   func thumbnail(_ item: ClipItem) async -> NSImage? {
     if let hit = thumbs.object(forKey: item.id as NSUUID) { return hit }
     guard item.kind == .image, item.hasPayload else { return nil }
-    let url = payloadURL(item.id)
+    let (folder, id) = (dir.path, item.id.uuidString)
     let cg: CGImage? = await Task.detached(priority: .userInitiated) {
-      guard let data = try? Data(contentsOf: url),
-        let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Data],
-        let raw = dict.values.first, let src = CGImageSourceCreateWithData(raw as CFData, nil)
+      guard let raw = readClipPayload(folder: folder, id: id)?.values.first, let src = CGImageSourceCreateWithData(raw as CFData, nil)
       else { return nil }
       let opts: [CFString: Any] = [
         kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,

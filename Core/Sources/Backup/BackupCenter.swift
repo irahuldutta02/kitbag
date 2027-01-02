@@ -262,8 +262,7 @@ public final class BackupCenter: ObservableObject {
         do {
           let sealed = try BackupFormat.seal(plain, password: password, interactive: interactive)
           try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-          try sealed.write(to: url, options: .atomic)
-          try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+          try backend { try writePrivateFile(path: url.path, data: sealed) }
           return .success(())
         } catch {
           return .failure(error)
@@ -323,15 +322,9 @@ public final class BackupCenter: ObservableObject {
 
   /// Keeps the newest `keepCount` backups made by Kitbag in the folder; other files are never touched.
   private func prune() {
-    let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-    let ours = files.filter { $0.pathExtension == Self.fileExtension && $0.lastPathComponent.hasPrefix("Kitbag ") }
-      .sorted {
-        let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        return a > b
-      }
-    for old in ours.dropFirst(max(keepCount, 1)) { try? fm.trashItem(at: old, resultingItemURL: nil) }
+    for old in oldBackups(folder: folder.path, extension: Self.fileExtension, keep: UInt32(max(keepCount, 1))) {
+      try? FileManager.default.trashItem(at: URL(fileURLWithPath: old), resultingItemURL: nil)
+    }
   }
 
   // MARK: Restoring

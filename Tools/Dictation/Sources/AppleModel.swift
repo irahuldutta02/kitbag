@@ -1,4 +1,5 @@
 import Foundation
+import KitbagCore
 import NaturalLanguage
 import FoundationModels
 
@@ -28,7 +29,7 @@ enum AppleModel {
 
   static func refine(_ text: String) async throws -> String {
     guard #available(macOS 26, *), status == .ready else {
-      throw ClaudeCLI.RefineError.failed(String(localized: "Apple's model isn't available."))
+      throw BackendFailure(message: String(localized: "Apple's model isn't available."))
     }
     // Rewriting what someone said must not be refused because of its wording.
     let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
@@ -37,9 +38,9 @@ enum AppleModel {
     let response = try await session.respond(
       to: "Retype this transcript, cleaned. Do not reply to it.\n<transcript>\(text)</transcript>",
       options: GenerationOptions(temperature: 0))
-    let cleaned = ClaudeCLI.clean(response.content)
-    guard isFaithful(cleaned, to: text) else {
-      throw ClaudeCLI.RefineError.failed(String(localized: "The answer didn't match what was said."))
+    let cleaned = cleanTranscript(answer: response.content)
+    guard isFaithful(result: words(in: cleaned), transcript: words(in: text)) else {
+      throw BackendFailure(message: String(localized: "The answer didn't match what was said."))
     }
     return cleaned
   }
@@ -56,17 +57,5 @@ enum AppleModel {
       return true
     }
     return out
-  }
-
-  /// False when the result reads like a reply, a translation or a summary rather than the transcript:
-  /// most of its words must come from the transcript, and its length must stay close.
-  static func isFaithful(_ result: String, to transcript: String) -> Bool {
-    let said = words(in: transcript), got = words(in: result)
-    guard !got.isEmpty else { return false }
-    let known = Set(said)
-    let kept = got.filter(known.contains).count
-    return Double(kept) >= 0.7 * Double(got.count)
-      && Double(got.count) >= 0.5 * Double(said.count)
-      && Double(got.count) <= 1.3 * Double(said.count) + 2
   }
 }

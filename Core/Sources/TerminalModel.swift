@@ -1,4 +1,3 @@
-import Darwin
 import SwiftUI
 
 /// One app-wide terminal. Commands run in the background, so closing the panel or switching pages
@@ -11,16 +10,7 @@ public final class TerminalModel: ObservableObject {
   @Published public var command = ""
   @Published public var isOpen = false
   @Published public private(set) var running = false
-  private var process: Process?
-
-  /// GUI apps start with a bare PATH, so add the usual tool folders (Homebrew, Docker).
-  private static var path: String {
-    let extra = [
-      "/Applications/Docker.app/Contents/Resources/bin", "/opt/homebrew/bin", "/usr/local/bin",
-    ]
-    return (extra + [ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"]).joined(
-      separator: ":")
-  }
+  private var process: ProgramRun?
 
   public func echo(_ text: String) {
     log += text
@@ -35,61 +25,23 @@ public final class TerminalModel: ObservableObject {
     guard !cmd.isEmpty, !running else { return }
     command = ""
     echo("$ \(cmd)\n")
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    p.arguments = ["-lc", cmd]
-    p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-    p.environment = ProcessInfo.processInfo.environment.merging(["PATH": Self.path]) { $1 }
-    p.standardInput = FileHandle.nullDevice
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    p.standardError = pipe
-    let drained = DispatchGroup()
-    drained.enter()
-    pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-      let d = h.availableData
-      guard !d.isEmpty else { h.readabilityHandler = nil; drained.leave(); return }  // EOF: stop, or it spins at 100% CPU
-      let s = String(decoding: d, as: UTF8.self)
-      Task { @MainActor in self?.echo(s) }
-    }
-    p.terminationHandler = { [weak self] _ in
-      // Let the handler drain what is left, but don't wait on a background child that keeps the pipe open.
-      if drained.wait(timeout: .now() + 1) == .timedOut { pipe.fileHandleForReading.readabilityHandler = nil }
-      Task { @MainActor in
-        self?.running = false
-        self?.process = nil
+    let p = ProgramRun()
+    process = p
+    running = true
+    let hear = Shell.Listener { [weak self] in self?.echo($0) }
+    DispatchQueue.global().async { [weak self] in
+      let status = p.runTyped(command: cmd, listener: hear)
+      DispatchQueue.main.async {  // after the last of the output
+        guard let self else { return }
+        if status == nil { self.echo("Couldn't start the shell.\n") }
+        self.running = false
+        self.process = nil
       }
-    }
-    do {
-      try p.run()
-      process = p
-      running = true
-    } catch {
-      echo("\(error.localizedDescription)\n")
     }
   }
 
   /// Stops the command and everything it started (not just the shell).
-  public func stop() {
-    guard let process, process.isRunning else { return }
-    for pid in Self.descendants(of: process.processIdentifier).reversed() { kill(pid, SIGTERM) }
-    process.terminate()
-  }
-
-  private static func descendants(of root: Int32) -> [Int32] {
-    var found: [Int32] = []
-    var queue = [root]
-    while let pid = queue.popLast(), found.count < 256 {
-      var buf = [Int32](repeating: 0, count: 64)
-      let n = proc_listchildpids(pid, &buf, Int32(buf.count * MemoryLayout<Int32>.size))
-      guard n > 0 else { continue }
-      for child in buf.prefix(min(Int(n), buf.count)) where child > 0 {
-        found.append(child)
-        queue.append(child)
-      }
-    }
-    return found
-  }
+  public func stop() { process?.stopAll() }
 }
 
 /// The terminal panel: output, a prompt, Stop while something runs, and Clear.

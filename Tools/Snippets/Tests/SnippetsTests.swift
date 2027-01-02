@@ -77,3 +77,20 @@ private let sample = #"""
   #expect(store.snippets.first?.text == "new")
   #expect(SnippetStore(url: url).snippets.count == 2)
 }
+
+@Test func datesMatchAppleFormats() {
+  let apple = DateFormatter()
+  apple.locale = Locale(identifier: "en_US_POSIX")
+  let patterns = [
+    "d MMM yyyy", "h:mm a", "d MMM yyyy 'at' h:mm a", "EEEE", "EEE, dd/MM/yy", "yyyy-MM-dd'T'HH:mm:ssZ", "MMMM d, y",
+    "YYYY ww w", "D DDD", "QQQ yyyy", "kk K hh H", "ss.SSS", "XXX", "xx", "''yy", "e EEEEE", "LLLL", "MMMMM",
+  ]
+  for day in stride(from: 0.0, to: 900, by: 17.37) {
+    let date = Date(timeIntervalSince1970: 1_767_000_000 + day * 86_400)
+    for pattern in patterns {
+      apple.dateFormat = pattern
+      let ours = SnippetRenderer(now: date).render("{date format=\"\(pattern)\"}").text
+      #expect(ours == apple.string(from: date), "\(pattern)")
+    }
+  }
+}
